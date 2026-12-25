@@ -1,0 +1,307 @@
+import { clamp, round2 } from '../core/util.mjs';
+
+const GREEK_MAP = {
+  alpha: '\u03b1', beta: '\u03b2', gamma: '\u03b3', delta: '\u03b4',
+  epsilon: '\u03b5', varepsilon: '\u03b5', zeta: '\u03b6', eta: '\u03b7',
+  theta: '\u03b8', iota: '\u03b9', kappa: '\u03ba', lambda: '\u03bb',
+  mu: '\u03bc', nu: '\u03bd', xi: '\u03be', pi: '\u03c0',
+  rho: '\u03c1', sigma: '\u03c3', tau: '\u03c4', phi: '\u03c6',
+  varphi: '\u03c6', chi: '\u03c7', psi: '\u03c8', omega: '\u03c9',
+  Gamma: '\u0393', Delta: '\u0394', Theta: '\u0398', Lambda: '\u039b',
+  Xi: '\u039e', Pi: '\u03a0', Sigma: '\u03a3', Phi: '\u03a6',
+  Psi: '\u03a8', Omega: '\u03a9',
+};
+
+const SYMBOL_MAP = {
+  sum: '\u2211', prod: '\u220f', int: '\u222b',
+  in: '\u2208', notin: '\u2209', subset: '\u2282', subseteq: '\u2286',
+  forall: '\u2200', exists: '\u2203',
+  cdot: '\u00b7', times: '\u00d7', oplus: '\u2295', otimes: '\u2297', odot: '\u2299',
+  perp: '\u22a5', top: '\u22a4', nabla: '\u2207', partial: '\u2202',
+  leq: '\u2264', le: '\u2264', geq: '\u2265', ge: '\u2265', neq: '\u2260', approx: '\u2248',
+  sim: '\u223c', equiv: '\u2261', to: '\u2192', rightarrow: '\u2192', leftarrow: '\u2190',
+  iff: '\u21d4', Leftrightarrow: '\u21d4', implies: '\u21d2', Rightarrow: '\u21d2',
+  wedge: '\u2227', land: '\u2227', vee: '\u2228', lor: '\u2228', parallel: '\u2225',
+  mapsto: '\u21a6', infty: '\u221e', ldots: '\u2026', cdots: '\u22ef',
+  pm: '\u00b1', mp: '\u2213', mid: '|', vert: '|', Vert: '\u2016',
+  langle: '\u27e8', rangle: '\u27e9',
+};
+
+const CAL_MAP = {
+  A: '\uD835\uDC9C', B: '\u212C', C: '\uD835\uDC9E', D: '\uD835\uDC9F',
+  E: '\u2130', F: '\u2131', G: '\uD835\uDCA2', H: '\u210B',
+  I: '\u2110', J: '\uD835\uDCA5', K: '\uD835\uDCA6', L: '\u2112',
+  M: '\u2133', N: '\uD835\uDCA9', O: '\uD835\uDCAA', P: '\uD835\uDCAB',
+  Q: '\uD835\uDCAC', R: '\u211B', S: '\uD835\uDCAE', T: '\uD835\uDCAF',
+  U: '\uD835\uDCB0', V: '\uD835\uDCB1', W: '\uD835\uDCB2', X: '\uD835\uDCB3',
+  Y: '\uD835\uDCB4', Z: '\uD835\uDCB5',
+};
+
+const BB_MAP = {
+  R: '\u211D', N: '\u2115', Z: '\u2124', Q: '\u211A', C: '\u2102', E: '\uD835\uDD3C', P: '\u2119',
+};
+
+function readBraced(str, startIdx) {
+  if (str[startIdx] !== '{') {
+    return { content: str[startIdx] || '', nextIdx: startIdx + 1 };
+  }
+  let depth = 0;
+  let i = startIdx;
+  for (; i < str.length; i += 1) {
+    if (str[i] === '{') depth += 1;
+    else if (str[i] === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return { content: str.slice(startIdx + 1, i), nextIdx: i + 1 };
+      }
+    }
+  }
+  return { content: str.slice(startIdx + 1), nextIdx: str.length };
+}
+
+/**
+ * Parse lightweight TeX math string into clean Unicode + structured sub/sup/italic runs.
+ * Used as fallback when matplotlib path rendering is unavailable AND for PPTX/Visio native text.
+ */
+export function parseTexToRuns(texInput) {
+  let s = String(texInput ?? '').trim();
+  if (s.startsWith('$') && s.endsWith('$')) {
+    s = s.slice(1, -1).trim();
+  }
+  const runs = [];
+  const pushRun = (text, style = {}) => {
+    if (!text) return;
+    const prev = runs[runs.length - 1];
+    if (
+      prev &&
+      Boolean(prev.sub) === Boolean(style.sub) &&
+      Boolean(prev.sup) === Boolean(style.sup) &&
+      Boolean(prev.italic) === Boolean(style.italic) &&
+      Boolean(prev.bold) === Boolean(style.bold)
+    ) {
+      prev.text += text;
+    } else {
+      runs.push({
+        text,
+        sub: Boolean(style.sub),
+        sup: Boolean(style.sup),
+        italic: Boolean(style.italic),
+        bold: Boolean(style.bold),
+      });
+    }
+  };
+
+  function walk(input, inherited = {}) {
+    let i = 0;
+    while (i < input.length) {
+      const ch = input[i];
+      if (ch === '\\') {
+        const rest = input.slice(i + 1);
+        const cmdMatch = /^([A-Za-z]+|[{}\\|,;:\s])/.exec(rest);
+        if (!cmdMatch) {
+          i += 1;
+          continue;
+        }
+        const cmd = cmdMatch[1];
+        i += 1 + cmd.length;
+
+        if (cmd === ',' || cmd === ';' || cmd === ':' || cmd === ' ') {
+          pushRun(' ', inherited);
+        } else if (cmd === '{' || cmd === '}') {
+          pushRun(cmd, inherited);
+        } else if (cmd === '|') {
+          pushRun('\u2016', inherited);
+        } else if (cmd === 'mathcal') {
+          const { content, nextIdx } = readBraced(input, i);
+          i = nextIdx;
+          const mapped = content.split('').map((c) => CAL_MAP[c] || c).join('');
+          pushRun(mapped, { ...inherited, italic: false });
+        } else if (cmd === 'mathbb') {
+          const { content, nextIdx } = readBraced(input, i);
+          i = nextIdx;
+          const mapped = content.split('').map((c) => BB_MAP[c] || c).join('');
+          pushRun(mapped, { ...inherited, italic: false });
+        } else if (cmd === 'mathbf' || cmd === 'boldsymbol') {
+          const { content, nextIdx } = readBraced(input, i);
+          i = nextIdx;
+          walk(content, { ...inherited, bold: true, italic: false });
+        } else if (cmd === 'mathrm' || cmd === 'text' || cmd === 'operatorname') {
+          const { content, nextIdx } = readBraced(input, i);
+          i = nextIdx;
+          pushRun(content, { ...inherited, italic: false });
+        } else if (cmd === 'hat') {
+          const { content, nextIdx } = readBraced(input, i);
+          i = nextIdx;
+          pushRun(`${content}\u0302`, { ...inherited, italic: true });
+        } else if (cmd === 'tilde') {
+          const { content, nextIdx } = readBraced(input, i);
+          i = nextIdx;
+          pushRun(`${content}\u0303`, { ...inherited, italic: true });
+        } else if (cmd === 'bar' || cmd === 'overline') {
+          const { content, nextIdx } = readBraced(input, i);
+          i = nextIdx;
+          pushRun(`${content}\u0304`, { ...inherited, italic: true });
+        } else if (cmd === 'sqrt') {
+          const { content, nextIdx } = readBraced(input, i);
+          i = nextIdx;
+          pushRun('\u221a(', { ...inherited, italic: false });
+          walk(content, inherited);
+          pushRun(')', { ...inherited, italic: false });
+        } else if (cmd === 'frac') {
+          const num = readBraced(input, i);
+          const den = readBraced(input, num.nextIdx);
+          i = den.nextIdx;
+          walk(num.content, inherited);
+          pushRun(' / ', { ...inherited, italic: false });
+          walk(den.content, inherited);
+        } else if (GREEK_MAP[cmd]) {
+          pushRun(GREEK_MAP[cmd], { ...inherited, italic: cmd[0] >= 'a' });
+        } else if (SYMBOL_MAP[cmd]) {
+          pushRun(SYMBOL_MAP[cmd], { ...inherited, italic: false });
+        } else if (cmd === 'left' || cmd === 'right') {
+          // Skip sizing modifier, keep delimiter
+        } else {
+          pushRun(cmd, { ...inherited, italic: false });
+        }
+      } else if (ch === '_' || ch === '^') {
+        const isSub = ch === '_';
+        const { content, nextIdx } = readBraced(input, i + 1);
+        i = nextIdx;
+        walk(content, { ...inherited, sub: isSub, sup: !isSub });
+      } else if (ch === '{' || ch === '}') {
+        i += 1;
+      } else if (/[A-Za-z]/.test(ch)) {
+        // Check multi-letter operator words like exp, log, sg, LN, softmax
+        const wordMatch = /^(softmax|sigmoid|concat|argmin|argmax|diag|exp|log|sin|cos|min|max|sg|LN|KL|ID|ReLU|GeLU)\b/.exec(input.slice(i));
+        if (wordMatch && !inherited.sub && !inherited.sup) {
+          pushRun(wordMatch[1], { ...inherited, italic: false });
+          i += wordMatch[1].length;
+        } else {
+          pushRun(ch, { ...inherited, italic: inherited.italic !== undefined ? inherited.italic : true });
+          i += 1;
+        }
+      } else if (ch === '-') {
+        pushRun('\u2212', { ...inherited, italic: false });
+        i += 1;
+      } else {
+        pushRun(ch, { ...inherited, italic: false });
+        i += 1;
+      }
+    }
+  }
+
+  walk(s, {});
+  return runs;
+}
+
+export function runsToPlainUnicode(runs) {
+  const SUB_MAP = {
+    '0': '\u2080', '1': '\u2081', '2': '\u2082', '3': '\u2083', '4': '\u2084',
+    '5': '\u2085', '6': '\u2086', '7': '\u2087', '8': '\u2088', '9': '\u2089',
+    '+': '\u208a', '-': '\u208b', '\u2212': '\u208b', '=': '\u208c',
+    'a': '\u2090', 'e': '\u2091', 'h': '\u2095', 'i': '\u1d62', 'j': '\u2c7c',
+    'k': '\u2096', 'l': '\u2097', 'm': '\u2098', 'n': '\u2099', 'o': '\u2092',
+    'p': '\u209a', 'r': '\u1d63', 's': '\u209b', 't': '\u209c', 'u': '\u1d64',
+    'v': '\u1d65', 'x': '\u2093',
+  };
+  const SUP_MAP = {
+    '0': '\u2070', '1': '\u00b9', '2': '\u00b2', '3': '\u00b3', '4': '\u2074',
+    '5': '\u2075', '6': '\u2076', '7': '\u2077', '8': '\u2078', '9': '\u2079',
+    '+': '\u207a', '-': '\u207b', '\u2212': '\u207b', 'T': '\u1d40', 'n': '\u207f', 'i': '\u2071',
+  };
+  return runs
+    .map((r) => {
+      if (r.sub) return r.text.split('').map((c) => SUB_MAP[c] || c).join('');
+      if (r.sup) return r.text.split('').map((c) => SUP_MAP[c] || c).join('');
+      return r.text;
+    })
+    .join('');
+}
+
+/**
+ * Primitive: `formula-block`
+ * Renders one or more typeset mathematical equations cleanly (never raw code).
+ */
+export function renderFormulaBlock(node, theme) {
+  const { x, y, w, h } = node;
+  const props = node.props || {};
+  const equations = Array.isArray(props.equations)
+    ? props.equations
+    : props.tex
+      ? [props.tex]
+      : node.label
+        ? [node.label]
+        : [];
+  const color = props.color ? theme.resolveRoleColor(props.color, 'ink') : theme.ink;
+  const fontSize = clamp(Number(props.fontSize ?? 11), 8, 18);
+  const align = props.align || 'left';
+  const showRule = Boolean(props.leftRule);
+  const roleColor = theme.resolveRoleColor(node.role, 'primary');
+
+  const commands = [];
+  if (props.subtleBg) {
+    commands.push({
+      type: 'rect',
+      x,
+      y,
+      w,
+      h,
+      rx: 3,
+      fill: theme.panelBg,
+      stroke: theme.hairline,
+      strokeWidth: 0.75,
+    });
+  }
+  if (showRule) {
+    commands.push({
+      type: 'line',
+      x1: round2(x + 2),
+      y1: round2(y + 4),
+      x2: round2(x + 2),
+      y2: round2(y + h - 4),
+      stroke: roleColor,
+      strokeWidth: 2,
+    });
+  }
+
+  let topOffset = 0;
+  if (node.title) {
+    commands.push({
+      type: 'text',
+      x: round2(align === 'center' ? x + w / 2 : x + (showRule ? 10 : 4)),
+      y: round2(y + 12),
+      text: node.title,
+      fontSize: 9.5,
+      fontWeight: 'bold',
+      align,
+      fill: theme.mutedInk,
+    });
+    topOffset = 16;
+  }
+
+  const availH = Math.max(16, h - topOffset - 4);
+  const rowH = equations.length > 0 ? availH / equations.length : availH;
+  for (let i = 0; i < equations.length; i += 1) {
+    const eq = String(equations[i]);
+    const rowY = y + topOffset + i * rowH;
+    commands.push({
+      type: 'math',
+      id: `${node.id}-eq-${i}`,
+      x: round2(x + (showRule ? 10 : 4)),
+      y: round2(rowY),
+      w: round2(w - (showRule ? 14 : 8)),
+      h: round2(rowH),
+      tex: eq,
+      runs: parseTexToRuns(eq),
+      fontSize,
+      color,
+      align,
+    });
+  }
+
+  return {
+    commands,
+    isPlainBox: false,
+    meta: { formulaCount: equations.length },
+  };
+}

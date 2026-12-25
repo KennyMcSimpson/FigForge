@@ -1,0 +1,47 @@
+{
+  "name": "figforge",
+  "version": "0.1.0",
+  "description": "Deterministic academic diagram compiler and De-AI red-pen auditor exporting editable SVG, vector PDF, native PPTX, and native Visio (.vsdx).",
+  "type": "module",
+  "license": "MIT",
+  "author": "KennyMcSimpson",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "figforge": "./bin/figforge.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "files": [
+    "plugin.json",
+    "LICENSE",
+    "README.md",
+    "CHANGELOG.md",
+    "bin/",
+    "skills/",
+    "assets/",
+    "src/"
+  ],
+  "dependencies": {},
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "scan": "node scripts/public-scan.mjs",
+    "check": "node scripts/public-scan.mjs && node --test test/*.test.mjs",
+    "demo": "node bin/figforge.mjs demo",
+    "doctor": "node bin/figforge.mjs doctor --json"
+  },
+  "keywords": [
+    "academic-figures",
+    "scientific-diagrams",
+    "de-ai",
+    "svg",
+    "pptx",
+    "vsdx",
+    "visio",
+    "pdf",
+    "latex",
+    "research"
+  ]
+}

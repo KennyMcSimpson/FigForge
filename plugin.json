@@ -1,0 +1,16 @@
+{
+  "name": "figforge",
+  "displayName": "FigForge",
+  "description": "Publication-grade academic architecture & flowchart compiler with a deterministic De-AI red-pen auditor, 3-second squint test, rich visual primitives (DL/CV, EEG/EMG, Multi-Agent, Math Verbs), and native editable SVG, PDF, PPTX, and Visio (.vsdx) export.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Build a De-AI publication architecture diagram in SVG, PDF, PPTX, and Visio (.vsdx) for my paper method",
+    "Run a red-pen De-AI and 3-second squint audit on my existing figure and plan a box-free redesign",
+    "Generate editable EEG/EMG decoding or Multi-Agent closed-loop diagrams using FigForge visual primitives"
+  ],
+  "version": "0.1.0",
+  "author": "KennyMcSimpson",
+  "homepage": "https://github.com/KennyMcSimpson/FigForge",
+  "repository": "https://github.com/KennyMcSimpson/FigForge",
+  "disabled": false
+}

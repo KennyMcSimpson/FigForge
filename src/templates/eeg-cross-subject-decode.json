@@ -1,0 +1,176 @@
+{
+  "schemaVersion": "1.0",
+  "id": "eeg-cross-subject-decode",
+  "title": "Cross-Subject EEG & EMG Neural Decoding Framework",
+  "thesis": "Multi-channel biosignals are decomposed into spatial topographies and rhythmic spectra before domain-invariant neural decoding.",
+  "direction": "left-to-right",
+  "theme": "nature-teal-amber",
+  "style": "venue-clean",
+  "canvas": {
+    "width": 1120,
+    "height": 520,
+    "printWidthMm": 183,
+    "margin": 18
+  },
+  "palette": {
+    "primary": { "color": "#1E6F78", "meaning": "Cortical EEG spatial-temporal pathway and shared encoder" },
+    "secondary": { "color": "#C96D2D", "meaning": "Rhythmic frequency cues, EMG burst envelope, and domain alignment" },
+    "frozen": { "color": "#9AA8AD", "meaning": "Frozen pretrained temporal blocks and subject-invariant barrier" }
+  },
+  "panels": [
+    { "id": "acquire", "label": "1. Raw Biosignal Acquisition", "x": 18, "y": 14, "w": 220, "h": 456, "style": "header-rule", "role": "primary" },
+    { "id": "spectral", "label": "2. Spatial-Spectral Decomposition", "x": 258, "y": 14, "w": 254, "h": 456, "style": "header-rule", "role": "secondary" },
+    { "id": "encode", "label": "3. Foundation Encoder & Alignment", "x": 532, "y": 14, "w": 326, "h": 456, "style": "header-rule", "role": "primary" },
+    { "id": "decode", "label": "4. Cross-Subject Decoding", "x": 878, "y": 14, "w": 224, "h": 456, "style": "header-rule", "role": "secondary" }
+  ],
+  "nodes": [
+    {
+      "id": "eeg_raw",
+      "kind": "eeg-traces",
+      "role": "primary",
+      "label": "Multi-Channel EEG",
+      "sublabel": "64 ch @ 250 Hz",
+      "x": 24, "y": 48, "w": 206, "h": 170,
+      "props": { "channels": ["Fp1", "C3", "Cz", "C4", "Oz"], "eventWindow": [0.35, 0.65], "highlightChannel": "C3" }
+    },
+    {
+      "id": "emg_raw",
+      "kind": "emg-burst",
+      "role": "secondary",
+      "label": "Surface EMG + RMS",
+      "sublabel": "8 ch @ 1000 Hz",
+      "x": 24, "y": 266, "w": 206, "h": 146
+    },
+    {
+      "id": "topo_map",
+      "kind": "topomap",
+      "role": "primary",
+      "label": "10-20 Scalp Topography",
+      "sublabel": "Motor cortex C3/C4",
+      "x": 270, "y": 48, "w": 112, "h": 134,
+      "props": { "focus": "motor" }
+    },
+    {
+      "id": "filter_bank",
+      "kind": "filter-bank",
+      "role": "secondary",
+      "label": "Rhythm Bandpass",
+      "sublabel": "0.5 - 45 Hz",
+      "x": 392, "y": 54, "w": 116, "h": 122,
+      "props": { "highlightBand": "\u03b1" }
+    },
+    {
+      "id": "stft_spec",
+      "kind": "spectrogram",
+      "role": "primary",
+      "label": "Morlet Spectrogram",
+      "sublabel": "Time-Frequency Power",
+      "x": 272, "y": 212, "w": 232, "h": 116,
+      "props": { "cols": 14, "rows": 8, "minFreq": "1", "maxFreq": "45" }
+    },
+    {
+      "id": "fft_verb",
+      "kind": "fourier-transform",
+      "role": "secondary",
+      "label": "Spectral Projection",
+      "sublabel": "Time -> Frequency",
+      "x": 272, "y": 350, "w": 232, "h": 104
+    },
+    {
+      "id": "st_encoder",
+      "kind": "iso-stack",
+      "role": "primary",
+      "label": "Spatio-Temporal Backbone",
+      "sublabel": "Frozen base + subject adapter",
+      "x": 546, "y": 54, "w": 298, "h": 142,
+      "props": {
+        "depthX": 7,
+        "depthY": 6,
+        "groups": [
+          { "count": 4, "role": "frozen", "label": "Pretrained (frozen)" },
+          { "count": 5, "role": "primary", "label": "Task layers (tuned)" }
+        ]
+      }
+    },
+    {
+      "id": "domain_align",
+      "kind": "distribution-shift",
+      "role": "secondary",
+      "label": "Cross-Subject Alignment",
+      "sublabel": "Source vs Target Subject",
+      "x": 546, "y": 224, "w": 170, "h": 122,
+      "props": { "metricLabel": "MMD / KL" }
+    },
+    {
+      "id": "grad_rev",
+      "kind": "gradient-flow",
+      "role": "frozen",
+      "label": "Subject Barrier",
+      "sublabel": "Adversarial decouple",
+      "x": 726, "y": 244, "w": 124, "h": 88,
+      "props": { "stopGrad": true }
+    },
+    {
+      "id": "align_eq",
+      "kind": "formula-block",
+      "role": "primary",
+      "x": 546, "y": 366, "w": 304, "h": 86,
+      "props": {
+        "leftRule": true,
+        "subtleBg": true,
+        "fontSize": 10,
+        "equations": [
+          "z = E_{\\theta}(X_{\\mathrm{EEG}},\\, X_{\\mathrm{EMG}})",
+          "\\mathcal{L}_{\\mathrm{align}} = \\mathrm{KL}(p_{\\mathrm{src}}(z) \\parallel p_{\\mathrm{tgt}}(z))"
+        ]
+      }
+    },
+    {
+      "id": "latent_space",
+      "kind": "latent-contrast",
+      "role": "primary",
+      "label": "Class Manifold",
+      "sublabel": "Pull same-intent trials",
+      "x": 896, "y": 58, "w": 188, "h": 138
+    },
+    {
+      "id": "decoder_funnel",
+      "kind": "trapezoid",
+      "role": "secondary",
+      "label": "Linear Head",
+      "sublabel": "K classes",
+      "x": 924, "y": 236, "w": 132, "h": 74,
+      "props": { "taper": "down", "ratio": 0.56 }
+    },
+    {
+      "id": "pred_probs",
+      "kind": "token-strip",
+      "role": "secondary",
+      "label": "Decoded State Probabilities",
+      "sublabel": "Subject-disjoint test",
+      "x": 898, "y": 344, "w": 184, "h": 70,
+      "props": { "orientation": "horizontal", "segments": 6, "barThickness": 18 }
+    }
+  ],
+  "edges": [
+    { "id": "e1", "from": "eeg_raw", "to": "topo_map", "kind": "main", "role": "primary" },
+    { "id": "e2", "from": "eeg_raw", "to": "stft_spec", "fromPort": "right", "toPort": "left", "route": "elbow", "role": "primary" },
+    { "id": "e3", "from": "emg_raw", "to": "fft_verb", "kind": "main", "role": "secondary" },
+    { "id": "e4", "from": "filter_bank", "to": "st_encoder", "kind": "main", "role": "primary" },
+    { "id": "e5", "from": "stft_spec", "to": "st_encoder", "fromPort": "right", "toPort": "left", "route": "elbow", "role": "primary" },
+    { "id": "e6", "from": "fft_verb", "to": "domain_align", "fromPort": "right", "toPort": "left", "route": "elbow", "role": "secondary" },
+    { "id": "e7", "from": "st_encoder", "to": "domain_align", "fromPort": "bottom", "toPort": "top", "waypoints": [[695, 208], [631, 208]], "role": "secondary" },
+    { "id": "e8", "from": "st_encoder", "to": "latent_space", "kind": "main", "role": "primary", "label": "z" },
+    { "id": "e9", "from": "latent_space", "to": "decoder_funnel", "fromPort": "bottom", "toPort": "top", "kind": "main", "role": "primary" },
+    { "id": "e10", "from": "decoder_funnel", "to": "pred_probs", "fromPort": "bottom", "toPort": "top", "kind": "main", "role": "secondary" }
+  ],
+  "footerFormula": {
+    "tex": "\\mathcal{L}_{\\mathrm{total}} = \\mathcal{L}_{\\mathrm{CE}} + \\lambda_1\\,\\mathcal{L}_{\\mathrm{align}} + \\lambda_2\\,\\mathcal{L}_{\\mathrm{contrast}}",
+    "x": 540, "y": 484, "w": 540, "h": 22, "align": "center", "fontSize": 10.5
+  },
+  "legend": [
+    { "role": "primary", "label": "EEG spatial-temporal stream" },
+    { "role": "secondary", "label": "Spectral / EMG & alignment stream" },
+    { "role": "frozen", "kind": "dashed-line", "label": "Subject gradient barrier" }
+  ]
+}

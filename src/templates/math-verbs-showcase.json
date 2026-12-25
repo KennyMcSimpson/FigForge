@@ -1,0 +1,135 @@
+{
+  "schemaVersion": "1.0",
+  "id": "math-verbs-showcase",
+  "title": "Mathematical Verbs Visual Dictionary",
+  "thesis": "Replace opaque formula stacks by drawing the geometric action (projection, factorization, attraction, transport, transform, descent) alongside typeset math.",
+  "direction": "left-to-right",
+  "theme": "academic-blue-coral",
+  "style": "venue-clean",
+  "canvas": {
+    "width": 1120,
+    "height": 540,
+    "printWidthMm": 183,
+    "margin": 18
+  },
+  "palette": {
+    "primary": { "color": "#2B5B84", "meaning": "Reference basis, source distribution, forward signal" },
+    "secondary": { "color": "#C94A38", "meaning": "Residual, low-rank update, target/negative signal, gradient" },
+    "frozen": { "color": "#94A3B8", "meaning": "Frozen base matrix or stop-gradient boundary" }
+  },
+  "panels": [
+    { "id": "row1", "label": "Linear Algebra & Representation Geometry", "x": 18, "y": 14, "w": 1084, "h": 244, "style": "header-rule", "role": "primary" },
+    { "id": "row2", "label": "Spectral Analysis, Optimization & Graph Operators", "x": 18, "y": 274, "w": 1084, "h": 236, "style": "header-rule", "role": "secondary" }
+  ],
+  "nodes": [
+    {
+      "id": "v_ortho",
+      "kind": "vector-projection",
+      "role": "secondary",
+      "label": "1. Orthogonal Residual",
+      "x": 28, "y": 46, "w": 246, "h": 152
+    },
+    {
+      "id": "eq_ortho",
+      "kind": "formula-block",
+      "x": 28, "y": 204, "w": 246, "h": 40,
+      "props": { "align": "center", "fontSize": 10, "equations": ["r_{\\perp} = r - (r^{\\top}\\hat{g})\\hat{g}"] }
+    },
+    {
+      "id": "v_lora",
+      "kind": "low-rank-factor",
+      "role": "secondary",
+      "label": "2. Low-Rank Decomposition",
+      "x": 300, "y": 54, "w": 246, "h": 138
+    },
+    {
+      "id": "eq_lora",
+      "kind": "formula-block",
+      "x": 300, "y": 204, "w": 246, "h": 40,
+      "props": { "align": "center", "fontSize": 10, "equations": ["W = W_0 + B A,\\; r \\ll d"] }
+    },
+    {
+      "id": "v_contrast",
+      "kind": "latent-contrast",
+      "role": "primary",
+      "label": "3. Contrastive Pull / Push",
+      "x": 572, "y": 46, "w": 246, "h": 152
+    },
+    {
+      "id": "eq_contrast",
+      "kind": "formula-block",
+      "x": 572, "y": 204, "w": 246, "h": 40,
+      "props": { "align": "center", "fontSize": 10, "equations": ["\\mathcal{L}_{\\mathrm{NCE}} = -\\log \\frac{e^{s^+ / \\tau}}{\\sum_j e^{s_j / \\tau}}"] }
+    },
+    {
+      "id": "v_dist",
+      "kind": "distribution-shift",
+      "role": "secondary",
+      "label": "4. Density Alignment",
+      "x": 844, "y": 46, "w": 246, "h": 152
+    },
+    {
+      "id": "eq_dist",
+      "kind": "formula-block",
+      "x": 844, "y": 204, "w": 246, "h": 40,
+      "props": { "align": "center", "fontSize": 10, "equations": ["D_{\\mathrm{KL}}(p \\parallel q) = \\mathbb{E}_p[\\log \\frac{p}{q}]"] }
+    },
+    {
+      "id": "v_fft",
+      "kind": "fourier-transform",
+      "role": "primary",
+      "label": "5. Fourier Transform",
+      "x": 28, "y": 308, "w": 246, "h": 140
+    },
+    {
+      "id": "eq_fft",
+      "kind": "formula-block",
+      "x": 28, "y": 456, "w": 246, "h": 40,
+      "props": { "align": "center", "fontSize": 10, "equations": ["X(\\omega) = \\int x(t)\\,e^{-i\\omega t}\\,dt"] }
+    },
+    {
+      "id": "v_grad",
+      "kind": "gradient-flow",
+      "role": "secondary",
+      "label": "6. Stop-Gradient Flow",
+      "x": 300, "y": 308, "w": 246, "h": 140
+    },
+    {
+      "id": "eq_grad",
+      "kind": "formula-block",
+      "x": 300, "y": 456, "w": 246, "h": 40,
+      "props": { "align": "center", "fontSize": 10, "equations": ["c = \\mathrm{LN}(P_g(\\mathrm{sg}(f_g)))"] }
+    },
+    {
+      "id": "v_loss",
+      "kind": "loss-landscape",
+      "role": "primary",
+      "label": "7. Loss Descent Trajectory",
+      "x": 572, "y": 308, "w": 246, "h": 140
+    },
+    {
+      "id": "eq_loss",
+      "kind": "formula-block",
+      "x": 572, "y": 456, "w": 246, "h": 40,
+      "props": { "align": "center", "fontSize": 10, "equations": ["\\theta_{t+1} = \\theta_t - \\eta \\nabla_{\\theta}\\mathcal{L}"] }
+    },
+    {
+      "id": "v_graph",
+      "kind": "graph-message",
+      "role": "secondary",
+      "label": "8. Graph Message Passing",
+      "x": 844, "y": 308, "w": 246, "h": 140
+    },
+    {
+      "id": "eq_graph",
+      "kind": "formula-block",
+      "x": 844, "y": 456, "w": 246, "h": 40,
+      "props": { "align": "center", "fontSize": 10, "equations": ["h_v^{(l+1)} = \\sum_{u \\in \\mathcal{N}(v)} \\alpha_{uv} W h_u^{(l)}"] }
+    }
+  ],
+  "edges": [],
+  "legend": [
+    { "role": "primary", "label": "Reference / forward quantity" },
+    { "role": "secondary", "label": "Perturbation / target / residual" }
+  ]
+}

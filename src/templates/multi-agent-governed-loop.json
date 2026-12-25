@@ -1,0 +1,156 @@
+{
+  "schemaVersion": "1.0",
+  "id": "multi-agent-governed-loop",
+  "title": "Governed Multi-Agent Execution & Red-Team Verification Loop",
+  "thesis": "An orchestrator fans tasks to isolated workers backed by shared memory and tools, gated by an independent deterministic verifier.",
+  "direction": "loop",
+  "theme": "slate-indigo-rose",
+  "style": "venue-clean",
+  "canvas": {
+    "width": 1080,
+    "height": 500,
+    "printWidthMm": 183,
+    "margin": 18
+  },
+  "palette": {
+    "primary": { "color": "#35508F", "meaning": "Orchestration, worker execution, and structured memory" },
+    "secondary": { "color": "#B8425B", "meaning": "Independent red-team gate and rejection feedback loop" },
+    "accent": { "color": "#2F7A6F", "meaning": "Deterministic CLI tool belt and verified artifact delivery" }
+  },
+  "panels": [
+    { "id": "coord", "label": "1. Orchestration", "x": 18, "y": 14, "w": 216, "h": 440, "style": "header-rule", "role": "primary" },
+    { "id": "exec", "label": "2. Isolated Worker Fan-Out & Shared State", "x": 258, "y": 14, "w": 470, "h": 440, "style": "header-rule", "role": "primary" },
+    { "id": "verify", "label": "3. Deterministic Gate & Release", "x": 752, "y": 14, "w": 310, "h": 440, "style": "header-rule", "role": "secondary" }
+  ],
+  "nodes": [
+    {
+      "id": "orchestrator",
+      "kind": "orchestrator-hub",
+      "role": "primary",
+      "label": "Coordinator",
+      "sublabel": "Plan & route slices",
+      "x": 46, "y": 134, "w": 160, "h": 160,
+      "props": { "spokes": 6 }
+    },
+    {
+      "id": "worker_research",
+      "kind": "agent-role",
+      "role": "primary",
+      "label": "Researcher",
+      "x": 284, "y": 58, "w": 196, "h": 46,
+      "props": { "badge": "R", "meta": "Read-only evidence" }
+    },
+    {
+      "id": "worker_builder",
+      "kind": "agent-role",
+      "role": "primary",
+      "label": "Builder",
+      "x": 284, "y": 132, "w": 196, "h": 46,
+      "props": { "badge": "B", "meta": "Isolated workspace" }
+    },
+    {
+      "id": "worker_tester",
+      "kind": "agent-role",
+      "role": "accent",
+      "label": "Test Runner",
+      "x": 284, "y": 206, "w": 196, "h": 46,
+      "props": { "badge": "T", "meta": "Exit-code receipts" }
+    },
+    {
+      "id": "graph_sync",
+      "kind": "graph-message",
+      "role": "primary",
+      "label": "Shared Context Bus",
+      "sublabel": "Structured handoffs",
+      "x": 524, "y": 74, "w": 182, "h": 152
+    },
+    {
+      "id": "tool_belt",
+      "kind": "tool-belt",
+      "role": "accent",
+      "label": "Zero-Shell Tool Belt",
+      "sublabel": "Schema-checked CLIs",
+      "x": 274, "y": 304, "w": 278, "h": 62,
+      "props": { "tools": ["Read", "Build", "Lint", "Test"] }
+    },
+    {
+      "id": "memory_store",
+      "kind": "memory-bank",
+      "role": "primary",
+      "label": "Central Memory",
+      "sublabel": "Branch-scoped log",
+      "x": 582, "y": 276, "w": 124, "h": 122,
+      "props": { "tiers": 3, "innerLabel": "L0 - L5" }
+    },
+    {
+      "id": "redteam_gate",
+      "kind": "gate-shield",
+      "role": "secondary",
+      "label": "Red-Team Gate",
+      "sublabel": "Zero self-certification",
+      "x": 782, "y": 116, "w": 120, "h": 136,
+      "props": { "verdictText": "PASS / REJECT" }
+    },
+    {
+      "id": "verdict_op",
+      "kind": "operator-node",
+      "role": "accent",
+      "x": 946, "y": 160, "w": 42, "h": 42,
+      "props": { "symbol": "\u2713" }
+    },
+    {
+      "id": "artifact_out",
+      "kind": "token-strip",
+      "role": "accent",
+      "label": "Verified Artifacts",
+      "sublabel": "Exit 0 + Tests + Receipt",
+      "x": 910, "y": 248, "w": 138, "h": 72,
+      "props": { "orientation": "horizontal", "segments": 5, "barThickness": 18 }
+    },
+    {
+      "id": "gate_rule",
+      "kind": "formula-block",
+      "role": "secondary",
+      "title": "Acceptance Gate",
+      "x": 768, "y": 344, "w": 284, "h": 78,
+      "props": {
+        "leftRule": true,
+        "subtleBg": true,
+        "fontSize": 10.5,
+        "equations": [
+          "\\mathrm{Accept} \\Leftrightarrow (\\mathrm{P0}=0) \\wedge (\\mathrm{exit}=0)"
+        ]
+      }
+    }
+  ],
+  "edges": [
+    { "id": "e1", "from": "orchestrator", "to": "worker_research", "fromPort": "right", "toPort": "left", "route": "elbow", "kind": "main", "role": "primary" },
+    { "id": "e2", "from": "orchestrator", "to": "worker_builder", "fromPort": "right", "toPort": "left", "kind": "main", "role": "primary" },
+    { "id": "e3", "from": "orchestrator", "to": "worker_tester", "fromPort": "right", "toPort": "left", "route": "elbow", "kind": "main", "role": "primary" },
+    { "id": "e4", "from": "worker_research", "to": "graph_sync", "role": "primary" },
+    { "id": "e5", "from": "worker_builder", "to": "graph_sync", "kind": "main", "role": "primary" },
+    { "id": "e6", "from": "worker_tester", "to": "graph_sync", "role": "accent" },
+    { "id": "e7", "from": "worker_tester", "to": "tool_belt", "fromPort": "bottom", "toPort": "top", "role": "accent" },
+    { "id": "e8", "from": "graph_sync", "to": "memory_store", "fromPort": "bottom", "toPort": "top", "role": "primary" },
+    { "id": "e9", "from": "graph_sync", "to": "redteam_gate", "kind": "main", "role": "secondary", "label": "audit" },
+    { "id": "e10", "from": "redteam_gate", "to": "verdict_op", "kind": "main", "role": "accent", "label": "pass" },
+    { "id": "e11", "from": "verdict_op", "to": "artifact_out", "fromPort": "bottom", "toPort": "top", "kind": "main", "role": "accent" },
+    {
+      "id": "e12",
+      "from": "redteam_gate",
+      "to": "orchestrator",
+      "fromPort": "left",
+      "toPort": "bottom",
+      "waypoints": [[754, 184], [754, 456], [126, 456]],
+      "kind": "feedback",
+      "role": "secondary",
+      "label": "reject & iterate",
+      "labelDy": -6
+    }
+  ],
+  "legend": [
+    { "role": "primary", "label": "Execution & memory flow" },
+    { "role": "accent", "label": "Deterministic tools & verified output" },
+    { "role": "secondary", "kind": "dashed-line", "label": "Red-team rejection feedback" }
+  ]
+}
