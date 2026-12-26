@@ -24,7 +24,7 @@ const PROTECTED_SEGMENTS = new Set(['agents', 'archive', '_import']);
 
 function normCmp(p) {
   const resolved = path.resolve(p);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  return process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved;
 }
 
 /**

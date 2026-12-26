@@ -73,11 +73,16 @@ test('P0-1: image-slot rejects unsafe protocols and embeds valid base64 PNG acro
 });
 
 test('P0-2: installer blocks case-variant repo/home paths, .gemini root, and protected subtrees', () => {
-  const lowerSrcSub = path.join(PLUGIN_ROOT, 'sub-bypass').toLowerCase();
-  assert.throws(() => installPlugin({ targetDir: lowerSrcSub, dryRun: true }), /Blocked unsafe install target/);
+  const srcSub = path.join(PLUGIN_ROOT, 'sub-bypass');
+  assert.throws(() => installPlugin({ targetDir: srcSub, dryRun: true }), /Blocked unsafe install target/);
 
-  const lowerHome = os.homedir().toLowerCase();
-  assert.throws(() => installPlugin({ targetDir: lowerHome, dryRun: true }), /Blocked unsafe install target/);
+  const homeDir = os.homedir();
+  assert.throws(() => installPlugin({ targetDir: homeDir, dryRun: true }), /Blocked unsafe install target/);
+
+  if (process.platform === 'win32' || process.platform === 'darwin') {
+    assert.throws(() => installPlugin({ targetDir: srcSub.toLowerCase(), dryRun: true }), /Blocked unsafe install target/);
+    assert.throws(() => installPlugin({ targetDir: homeDir.toLowerCase(), dryRun: true }), /Blocked unsafe install target/);
+  }
 
   const geminiRoot = path.join(os.homedir(), '.gemini');
   assert.throws(() => installPlugin({ targetDir: geminiRoot, dryRun: true }), /Blocked unsafe install target/);
