@@ -2,220 +2,356 @@
   "schemaVersion": "1.0",
   "id": "cv-orthogonal-fusion",
   "title": "Dual-Branch Orthogonal Fusion Architecture",
-  "thesis": "A frozen-plus-adapted ViT extracts a global descriptor while an anatomical branch adds only the orthogonal residual vector.",
+  "thesis": "A frozen-plus-adapted 12-block ViT extracts a global unit-sphere anchor while a regional spatial-attention branch adds only the orthogonal residual vector.",
   "direction": "left-to-right",
+  "venue": "cvpr",
   "theme": "academic-blue-coral",
   "style": "venue-clean",
   "canvas": {
-    "width": 1120,
-    "height": 540,
-    "printWidthMm": 183,
-    "margin": 18
+    "width": 884,
+    "height": 324,
+    "printWidthMm": 175,
+    "margin": 10
   },
   "palette": {
-    "primary": { "color": "#2B5B84", "meaning": "Global representation pathway and trainable encoder blocks" },
-    "secondary": { "color": "#C94A38", "meaning": "Anatomical part branch and orthogonal residual projection" },
-    "frozen": { "color": "#94A3B8", "meaning": "Frozen pretrained weights and stop-gradient paths" }
+    "primary": { "color": "#2B5B84", "meaning": "Global representation pathway and adapted Transformer layers" },
+    "secondary": { "color": "#B03A2E", "meaning": "Regional spatial-attention branch and orthogonal residual projection" },
+    "frozen": { "color": "#8B95A5", "meaning": "Frozen pretrained weights and stop-gradient context paths" }
   },
   "panels": [
-    { "id": "input", "label": "Input & Patching", "x": 18, "y": 14, "w": 176, "h": 240, "style": "header-rule" },
-    { "id": "encoder", "label": "Shared ViT-B/16 Encoder", "sublabel": "Frozen vs Adapted", "x": 212, "y": 14, "w": 244, "h": 240, "style": "header-rule", "role": "primary" },
-    { "id": "global", "label": "Global Representation Branch", "x": 476, "y": 14, "w": 300, "h": 240, "style": "header-rule", "role": "primary" },
-    { "id": "anatomy", "label": "Anatomical Representation Learning", "x": 18, "y": 274, "w": 758, "h": 216, "style": "header-rule", "role": "secondary" },
-    { "id": "fusion", "label": "Orthogonal Fusion & Retrieval", "sublabel": "Cosine, no re-ranking", "x": 798, "y": 14, "w": 304, "h": 476, "style": "header-rule", "role": "secondary" }
+    { "id": "enc_cap", "x": 136, "y": 8, "w": 212, "h": 118, "style": "dashed-capsule", "role": "primary", "label": "Shared ViT-B/16", "labelPos": "bottom", "fontSize": 8.8 },
+    { "id": "div_fuse", "x": 650, "y": 10, "w": 4, "h": 274, "style": "divider-v", "dashed": true }
   ],
   "nodes": [
     {
       "id": "rgb_in",
       "kind": "image-slot",
       "role": "primary",
-      "label": "Input RGB",
-      "sublabel": "256 x 128",
-      "x": 22, "y": 46, "w": 78, "h": 152,
-      "props": { "motif": "grid-overlay" }
+      "sublabel": "Input (256x128)",
+      "x": 10, "y": 18, "w": 74, "h": 98,
+      "props": { "motif": "grid-overlay", "patchGrid": [4, 6], "colormap": "batlow" }
     },
     {
-      "id": "patch_grid",
-      "kind": "patch-grid",
+      "id": "patch_sheet",
+      "kind": "perspective-grid",
       "role": "primary",
-      "label": "Patches",
-      "sublabel": "16 x 8 grid",
-      "x": 118, "y": 54, "w": 72, "h": 142,
-      "props": { "cols": 4, "rows": 7, "highlightCenter": true }
+      "sublabel": "16x8",
+      "x": 98, "y": 20, "w": 28, "h": 94,
+      "props": { "cols": 4, "rows": 8, "skewY": 6, "thickness": 2.6 }
     },
     {
       "id": "vit_blocks",
       "kind": "iso-stack",
       "role": "primary",
-      "label": "12 Transformer Blocks",
-      "sublabel": "Gray: frozen  |  Blue: adapted",
-      "x": 220, "y": 44, "w": 228, "h": 146,
+      "x": 140, "y": 12, "w": 204, "h": 110,
       "props": {
-        "depthX": 7,
-        "depthY": 7,
-        "adapterStripe": true,
+        "faceDx": 11,
+        "faceSkewY": 5,
+        "gridCols": 3,
+        "gridRows": 8,
         "groups": [
-          { "count": 4, "role": "frozen", "label": "Blocks 1-4 (frozen)" },
-          { "count": 8, "role": "primary", "label": "Blocks 5-12 (adapted)", "adapted": true }
+          { "count": 4, "role": "frozen", "label": "B1-4 frozen" },
+          { "count": 8, "role": "primary", "label": "B5-12 adapted" }
         ]
       }
     },
     {
-      "id": "lora_adapt",
-      "kind": "low-rank-factor",
-      "role": "secondary",
-      "label": "Low-Rank Adapter",
-      "sublabel": "rank r = 16",
-      "x": 250, "y": 196, "w": 170, "h": 62,
-      "props": { "baseLabel": "W\u2080", "leftFactor": "B", "rightFactor": "A" }
-    },
-    {
-      "id": "global_tensor",
+      "id": "global_cube",
       "kind": "tensor-3d",
       "role": "primary",
-      "label": "Global Map",
-      "sublabel": "768-D tokens",
-      "x": 484, "y": 54, "w": 86, "h": 136,
-      "props": { "slices": 4, "dimText": "F" }
+      "label": "Fg 2048",
+      "sublabel": "16x8x768",
+      "x": 362, "y": 14, "w": 68, "h": 104,
+      "props": { "gridCols": 5, "gridRows": 8, "depthX": 15, "depthY": 10, "slices": 4 }
     },
     {
-      "id": "gem_pool",
-      "kind": "trapezoid",
+      "id": "vec_fg",
+      "kind": "heatmap-strip",
       "role": "primary",
-      "label": "GeM",
-      "sublabel": "p = 3",
-      "x": 592, "y": 82, "w": 66, "h": 84,
-      "props": { "taper": "right", "ratio": 0.48 }
+      "sublabel": "fg",
+      "x": 466, "y": 18, "w": 18, "h": 96,
+      "props": {
+        "orientation": "vertical", "bins": 14, "barThickness": 10,
+        "sublabelRuns": [{ "text": "f", "italic": true }, { "text": "g", "sub": true, "italic": true }]
+      }
     },
     {
-      "id": "bn_neck",
-      "kind": "layer-bar",
+      "id": "vec_g",
+      "kind": "heatmap-strip",
       "role": "primary",
-      "label": "BNNeck",
-      "sublabel": "L2 norm",
-      "x": 678, "y": 102, "w": 62, "h": 44
+      "sublabel": "g",
+      "x": 534, "y": 18, "w": 18, "h": 96,
+      "props": { "orientation": "vertical", "bins": 14, "barThickness": 10 }
     },
     {
-      "id": "global_vec",
-      "kind": "token-strip",
+      "id": "vec_ghat",
+      "kind": "heatmap-strip",
       "role": "primary",
-      "label": "g\u0302",
-      "sublabel": "2048-D",
-      "x": 746, "y": 52, "w": 32, "h": 142,
-      "props": { "orientation": "vertical", "segments": 10, "barThickness": 16 }
+      "sublabel": "g\u0302",
+      "x": 602, "y": 18, "w": 18, "h": 96,
+      "props": { "orientation": "vertical", "bins": 14, "barThickness": 10 }
     },
     {
-      "id": "part_head",
+      "id": "ctx_blue",
+      "kind": "tensor-3d",
+      "role": "primary",
+      "sublabel": "D 512",
+      "x": 386, "y": 146, "w": 38, "h": 48,
+      "props": { "gridCols": 4, "gridRows": 5, "depthX": 8, "depthY": 5, "slices": 3 }
+    },
+    {
+      "id": "ctx_add",
+      "kind": "operator-node",
+      "x": 438, "y": 160, "w": 18, "h": 18,
+      "props": { "symbol": "+" }
+    },
+    {
+      "id": "ctx_coral",
+      "kind": "tensor-3d",
+      "role": "secondary",
+      "sublabel": "Fa 512",
+      "x": 470, "y": 146, "w": 38, "h": 48,
+      "props": { "gridCols": 4, "gridRows": 5, "depthX": 8, "depthY": 5, "slices": 3 }
+    },
+    {
+      "id": "ctx_eq",
+      "kind": "formula-block",
+      "x": 518, "y": 152, "w": 124, "h": 38,
+      "props": {
+        "align": "left",
+        "fontSize": 9.2,
+        "equations": ["c = \\mathrm{LN}(P_g(\\mathrm{sg}(f_g)))"]
+      }
+    },
+    {
+      "id": "seg_all",
       "kind": "image-slot",
       "role": "secondary",
-      "label": "Head",
-      "x": 26, "y": 304, "w": 66, "h": 116,
-      "props": { "motif": "silhouette", "highlightPart": "head" }
+      "sublabel": "Region Maps",
+      "x": 10, "y": 144, "w": 74, "h": 64,
+      "props": { "motif": "region-mask", "focus": "global" }
     },
     {
-      "id": "part_torso",
+      "id": "r1",
       "kind": "image-slot",
       "role": "secondary",
-      "label": "Torso",
-      "x": 102, "y": 304, "w": 66, "h": 116,
-      "props": { "motif": "silhouette", "highlightPart": "torso" }
+      "sublabel": "R1",
+      "x": 98, "y": 144, "w": 58, "h": 62,
+      "props": { "motif": "region-mask", "focus": "r1", "sublabelBold": true }
     },
     {
-      "id": "part_limbs",
+      "id": "r2",
       "kind": "image-slot",
-      "role": "primary",
-      "label": "Limbs",
-      "x": 178, "y": 304, "w": 66, "h": 116,
-      "props": { "motif": "silhouette", "highlightPart": "legs" }
+      "role": "secondary",
+      "sublabel": "R2",
+      "x": 162, "y": 144, "w": 58, "h": 62,
+      "props": { "motif": "region-mask", "focus": "r2", "sublabelBold": true }
     },
     {
-      "id": "part_attn",
-      "kind": "attention-heatmap",
+      "id": "r3",
+      "kind": "image-slot",
       "role": "secondary",
-      "label": "Part Attention",
-      "sublabel": "Confidence weights",
-      "x": 274, "y": 304, "w": 110, "h": 122,
-      "props": { "gridSize": 6 }
+      "sublabel": "R3",
+      "x": 226, "y": 144, "w": 58, "h": 62,
+      "props": { "motif": "region-mask", "focus": "r3", "sublabelBold": true }
     },
     {
-      "id": "part_proj",
-      "kind": "trapezoid",
+      "id": "r4",
+      "kind": "image-slot",
       "role": "secondary",
-      "label": "Region Proj",
+      "sublabel": "R4",
+      "x": 290, "y": 144, "w": 58, "h": 62,
+      "props": { "motif": "region-mask", "focus": "r4", "sublabelBold": true }
+    },
+    {
+      "id": "b1_r1",
+      "kind": "heatmap-strip",
+      "role": "secondary",
+      "x": 98, "y": 214, "w": 58, "h": 11,
+      "props": { "orientation": "horizontal", "bins": 10, "barThickness": 9, "color": "#8E2624" }
+    },
+    {
+      "id": "b1_r2",
+      "kind": "heatmap-strip",
+      "role": "secondary",
+      "x": 162, "y": 214, "w": 58, "h": 11,
+      "props": { "orientation": "horizontal", "bins": 10, "barThickness": 9, "color": "#AD362A" }
+    },
+    {
+      "id": "b1_r3",
+      "kind": "heatmap-strip",
+      "role": "secondary",
+      "x": 226, "y": 214, "w": 58, "h": 11,
+      "props": { "orientation": "horizontal", "bins": 10, "barThickness": 9, "color": "#C45430" }
+    },
+    {
+      "id": "b1_r4",
+      "kind": "heatmap-strip",
+      "role": "secondary",
+      "x": 290, "y": 214, "w": 58, "h": 11,
+      "props": { "orientation": "horizontal", "bins": 10, "barThickness": 9, "color": "#D48446" }
+    },
+    {
+      "id": "op_r1",
+      "kind": "operator-node",
+      "x": 120, "y": 231, "w": 14, "h": 14,
+      "props": { "symbol": "\u2299" }
+    },
+    {
+      "id": "op_r2",
+      "kind": "operator-node",
+      "x": 184, "y": 231, "w": 14, "h": 14,
+      "props": { "symbol": "\u2299" }
+    },
+    {
+      "id": "op_r3",
+      "kind": "operator-node",
+      "x": 248, "y": 231, "w": 14, "h": 14,
+      "props": { "symbol": "\u2299" }
+    },
+    {
+      "id": "op_r4",
+      "kind": "operator-node",
+      "x": 312, "y": 231, "w": 14, "h": 14,
+      "props": { "symbol": "\u2299" }
+    },
+    {
+      "id": "b2_r1",
+      "kind": "heatmap-strip",
+      "role": "secondary",
+      "x": 98, "y": 251, "w": 58, "h": 11,
+      "props": { "orientation": "horizontal", "bins": 10, "barThickness": 9, "color": "#8E2624" }
+    },
+    {
+      "id": "b2_r2",
+      "kind": "heatmap-strip",
+      "role": "secondary",
+      "x": 162, "y": 251, "w": 58, "h": 11,
+      "props": { "orientation": "horizontal", "bins": 10, "barThickness": 9, "color": "#AD362A" }
+    },
+    {
+      "id": "b2_r3",
+      "kind": "heatmap-strip",
+      "role": "secondary",
+      "x": 226, "y": 251, "w": 58, "h": 11,
+      "props": { "orientation": "horizontal", "bins": 10, "barThickness": 9, "color": "#C45430" }
+    },
+    {
+      "id": "b2_r4",
+      "kind": "heatmap-strip",
+      "role": "secondary",
+      "x": 290, "y": 251, "w": 58, "h": 11,
+      "props": { "orientation": "horizontal", "bins": 10, "barThickness": 9, "color": "#D48446" }
+    },
+    {
+      "id": "agg_fp",
+      "kind": "heatmap-strip",
+      "role": "secondary",
+      "label": "fp",
       "sublabel": "512-D",
-      "x": 416, "y": 326, "w": 84, "h": 82,
-      "props": { "taper": "right", "ratio": 0.52 }
+      "x": 386, "y": 238, "w": 54, "h": 36,
+      "props": {
+        "orientation": "horizontal", "bins": 10, "barThickness": 9, "color": "#9E2A2B",
+        "labelRuns": [{ "text": "f", "italic": true, "bold": true }, { "text": "p", "sub": true, "italic": true, "bold": true }]
+      }
     },
     {
-      "id": "part_tokens",
-      "kind": "token-strip",
+      "id": "agg_gp",
+      "kind": "heatmap-strip",
       "role": "secondary",
-      "label": "Aggregated Part Vector",
-      "sublabel": "r (2048-D)",
-      "x": 532, "y": 334, "w": 152, "h": 68,
-      "props": { "orientation": "horizontal", "segments": 10, "barThickness": 18 }
+      "label": "gp",
+      "sublabel": "512-D",
+      "x": 484, "y": 238, "w": 54, "h": 36,
+      "props": {
+        "orientation": "horizontal", "bins": 10, "barThickness": 9, "color": "#A83228",
+        "labelRuns": [{ "text": "g", "italic": true, "bold": true }, { "text": "p", "sub": true, "italic": true, "bold": true }]
+      }
     },
     {
-      "id": "sg_gate",
-      "kind": "gradient-flow",
-      "role": "frozen",
-      "label": "Detached Context",
-      "sublabel": "No gradient leak",
-      "x": 546, "y": 198, "w": 148, "h": 62,
-      "props": { "stopGrad": true }
+      "id": "agg_r",
+      "kind": "heatmap-strip",
+      "role": "secondary",
+      "label": "r",
+      "sublabel": "2048-D",
+      "x": 576, "y": 238, "w": 56, "h": 36,
+      "props": { "orientation": "horizontal", "bins": 11, "barThickness": 9, "color": "#B03A2E" }
     },
     {
       "id": "ortho_geom",
       "kind": "vector-projection",
       "role": "secondary",
-      "label": "Orthogonal Projection Geometry",
-      "sublabel": "Remove redundant global component",
-      "x": 814, "y": 48, "w": 276, "h": 220,
-      "props": { "vecG": "g\u0302", "vecR": "r", "vecPerp": "r\u22a5", "vecFused": "f*", "alpha": 0.4 }
+      "label": "Orthogonal Fusion",
+      "x": 664, "y": 10, "w": 208, "h": 162,
+      "props": { "alpha": 0.25 }
     },
     {
       "id": "ortho_eqs",
       "kind": "formula-block",
       "role": "secondary",
-      "title": "Projection & Gated Fusion",
-      "x": 814, "y": 292, "w": 276, "h": 182,
+      "x": 668, "y": 176, "w": 202, "h": 92,
       "props": {
-        "leftRule": true,
-        "subtleBg": true,
-        "fontSize": 10.5,
+        "fontSize": 9.4,
         "align": "left",
         "equations": [
           "r_{\\perp} = r - (r^{\\top} \\hat{g})\\,\\hat{g}",
           "\\hat{r}_{\\perp} = r_{\\perp} / \\|r_{\\perp}\\|_2",
-          "f^{*} = \\mathrm{norm}([\\hat{g};\\; \\alpha \\cdot \\hat{r}_{\\perp}])",
-          "\\mathcal{L}_{\\mathrm{orth}} = |\\hat{g}^{\\top} \\hat{r}_{\\perp}|^2"
+          "f^{*} = \\mathrm{norm}(\\hat{g} + \\alpha\\,\\hat{r}_{\\perp})"
         ]
       }
     }
   ],
   "edges": [
-    { "id": "e1", "from": "rgb_in", "to": "patch_grid", "kind": "main", "role": "primary" },
-    { "id": "e2", "from": "patch_grid", "to": "vit_blocks", "kind": "main", "role": "primary" },
-    { "id": "e3", "from": "vit_blocks", "to": "global_tensor", "kind": "main", "role": "primary" },
-    { "id": "e4", "from": "global_tensor", "to": "gem_pool", "kind": "main", "role": "primary" },
-    { "id": "e5", "from": "gem_pool", "to": "bn_neck", "kind": "main", "role": "primary" },
-    { "id": "e6", "from": "bn_neck", "to": "global_vec", "kind": "main", "role": "primary" },
-    { "id": "e7", "from": "global_vec", "to": "ortho_geom", "fromPort": "right", "toPort": "left", "waypoints": [[796, 123], [796, 123]], "kind": "main", "role": "primary", "label": "global", "labelDy": -8 },
-    { "id": "e8", "from": "rgb_in", "to": "part_head", "fromPort": "bottom", "toPort": "top", "role": "secondary", "label": "parse", "labelDx": 18, "labelDy": -6 },
-    { "id": "e9", "from": "part_limbs", "to": "part_attn", "role": "secondary" },
-    { "id": "e10", "from": "part_attn", "to": "part_proj", "role": "secondary" },
-    { "id": "e11", "from": "part_proj", "to": "part_tokens", "role": "secondary" },
-    { "id": "e12", "from": "part_tokens", "to": "ortho_geom", "fromPort": "right", "toPort": "left", "waypoints": [[794, 368], [794, 212]], "role": "secondary", "label": "part", "labelDx": -16, "labelDy": 0 },
-    { "id": "e13", "from": "global_vec", "to": "sg_gate", "fromPort": "bottom", "toPort": "right", "route": "elbow", "kind": "stop-grad" },
-    { "id": "e14", "from": "sg_gate", "to": "part_proj", "fromPort": "left", "toPort": "top", "route": "elbow", "kind": "stop-grad" }
+    { "id": "e1", "from": "rgb_in", "to": "patch_sheet", "kind": "main" },
+    { "id": "e2", "from": "patch_sheet", "to": "vit_blocks", "kind": "main", "role": "primary" },
+    { "id": "e3", "from": "vit_blocks", "to": "global_cube", "kind": "main", "role": "primary" },
+    { "id": "e4", "from": "global_cube", "to": "vec_fg", "kind": "main", "role": "primary", "label": "GeM", "labelDy": -8 },
+    { "id": "e5", "from": "vec_fg", "to": "vec_g", "kind": "main", "role": "primary", "label": "BNNeck", "labelDy": -8 },
+    { "id": "e6", "from": "vec_g", "to": "vec_ghat", "kind": "main", "role": "primary", "label": "L2 norm", "labelDy": -8 },
+    { "id": "e7", "points": [[624, 39], [730, 39]], "dashed": true, "role": "primary", "label": "g\u0302", "labelDy": -7 },
+    { "id": "e8", "from": "rgb_in", "to": "seg_all", "fromPort": "bottom", "toPort": "top" },
+    { "id": "e9", "from": "seg_all", "to": "r1" },
+    { "id": "e10", "from": "vit_blocks", "to": "ctx_blue", "fromPort": "bottom", "fromOffset": 86, "toPort": "left", "waypoints": [[328, 134], [372, 134], [372, 170]], "route": "rounded-ortho", "role": "primary" },
+    { "id": "e11", "from": "global_cube", "to": "ctx_add", "fromPort": "bottom", "toPort": "top", "waypoints": [[396, 134], [447, 134]], "route": "rounded-ortho", "role": "primary" },
+    { "id": "e12", "from": "ctx_blue", "to": "ctx_add", "role": "primary" },
+    { "id": "e13", "from": "ctx_add", "to": "ctx_coral", "role": "secondary" },
+    { "id": "e14", "from": "vec_fg", "to": "op_r4", "fromPort": "bottom", "toPort": "right", "waypoints": [[475, 134], [514, 134], [514, 212], [364, 212], [364, 238]], "route": "rounded-ortho", "kind": "stop-grad" },
+    { "id": "e15", "from": "op_r4", "to": "op_r1", "fromPort": "left", "toPort": "right", "kind": "stop-grad", "arrowEnd": false },
+    { "id": "e16", "from": "r1", "to": "b1_r1", "fromPort": "bottom", "toPort": "top", "role": "secondary" },
+    { "id": "e17", "from": "r2", "to": "b1_r2", "fromPort": "bottom", "toPort": "top", "role": "secondary" },
+    { "id": "e18", "from": "r3", "to": "b1_r3", "fromPort": "bottom", "toPort": "top", "role": "secondary" },
+    { "id": "e19", "from": "r4", "to": "b1_r4", "fromPort": "bottom", "toPort": "top", "role": "secondary" },
+    { "id": "e20", "from": "b1_r1", "to": "op_r1", "fromPort": "bottom", "toPort": "top", "arrowEnd": false },
+    { "id": "e21", "from": "b1_r2", "to": "op_r2", "fromPort": "bottom", "toPort": "top", "arrowEnd": false },
+    { "id": "e22", "from": "b1_r3", "to": "op_r3", "fromPort": "bottom", "toPort": "top", "arrowEnd": false },
+    { "id": "e23", "from": "b1_r4", "to": "op_r4", "fromPort": "bottom", "toPort": "top", "arrowEnd": false },
+    { "id": "e24", "from": "op_r1", "to": "b2_r1", "fromPort": "bottom", "toPort": "top" },
+    { "id": "e25", "from": "op_r2", "to": "b2_r2", "fromPort": "bottom", "toPort": "top" },
+    { "id": "e26", "from": "op_r3", "to": "b2_r3", "fromPort": "bottom", "toPort": "top" },
+    { "id": "e27", "from": "op_r4", "to": "b2_r4", "fromPort": "bottom", "toPort": "top" },
+    { "id": "e28", "from": "b2_r1", "to": "agg_fp", "fromPort": "bottom", "toPort": "left", "waypoints": [[127, 272], [368, 272], [368, 256]], "route": "rounded-ortho", "role": "secondary" },
+    { "id": "e28_b", "points": [[191, 262], [191, 272]], "role": "secondary", "arrowEnd": false },
+    { "id": "e28_c", "points": [[255, 262], [255, 272]], "role": "secondary", "arrowEnd": false },
+    { "id": "e28_d", "points": [[319, 262], [319, 272]], "role": "secondary", "arrowEnd": false },
+    { "id": "e29", "from": "agg_fp", "to": "agg_gp", "kind": "main", "role": "secondary", "label": "BNNeck", "labelDy": -8 },
+    { "id": "e30", "from": "agg_gp", "to": "agg_r", "kind": "main", "role": "secondary", "label": "Proj", "labelDy": -8 },
+    { "id": "e31", "points": [[636, 256], [648, 256], [648, 286], [872, 286], [872, 108], [826, 108]], "route": "rounded-ortho", "kind": "main", "role": "secondary" }
+  ],
+  "annotations": [
+    { "text": "Proj.", "x": 90, "y": 222, "fontSize": 8.6, "italic": true, "align": "end" },
+    { "text": "Refine", "x": 90, "y": 259, "fontSize": 8.6, "italic": true, "align": "end" },
+    { "text": "Detached context", "x": 520, "y": 148, "fontSize": 8.6, "italic": true },
+    { "text": "2048-D", "x": 576, "y": 114, "fontSize": 8.6, "italic": true, "align": "center" }
   ],
   "footerFormula": {
     "tex": "\\mathcal{L} = \\mathcal{L}_G + 0.25\\,\\mathcal{L}_P + 0.5\\,\\mathcal{L}_{\\mathrm{orth}} + \\mathcal{L}_F",
-    "x": 280, "y": 496, "w": 560, "h": 24, "align": "center", "fontSize": 11
+    "x": 424, "y": 296, "w": 440, "h": 20, "align": "right", "fontSize": 9.8
   },
+  "legendX": 10,
+  "legendY": 310,
+  "legendGap": 12,
   "legend": [
-    { "role": "primary", "label": "Global branch" },
-    { "role": "secondary", "label": "Anatomical & orthogonal branch" },
-    { "role": "frozen", "kind": "dashed-line", "label": "Stop-gradient" }
+    { "role": "primary", "label": "Global" },
+    { "role": "secondary", "label": "Regional residual" },
+    { "role": "frozen", "kind": "dashed-line", "label": "Stop-grad" }
   ]
 }

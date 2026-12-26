@@ -239,28 +239,30 @@ export function renderFormulaBlock(node, theme) {
   const roleColor = theme.resolveRoleColor(node.role, 'primary');
 
   const commands = [];
+  const ramp = theme.resolveRamp(node.role, 'primary');
   if (props.subtleBg) {
     commands.push({
       type: 'rect',
-      x,
-      y,
-      w,
-      h,
+      x: round2(x),
+      y: round2(y),
+      w: round2(w),
+      h: round2(h),
       rx: 3,
-      fill: theme.panelBg,
+      fill: '#FAFBFC',
       stroke: theme.hairline,
-      strokeWidth: 0.75,
+      strokeWidth: 0.65,
     });
   }
   if (showRule) {
     commands.push({
-      type: 'line',
-      x1: round2(x + 2),
-      y1: round2(y + 4),
-      x2: round2(x + 2),
-      y2: round2(y + h - 4),
-      stroke: roleColor,
-      strokeWidth: 2,
+      type: 'rect',
+      x: round2(x + 2),
+      y: round2(y + 4),
+      w: 2.2,
+      h: round2(Math.max(8, h - 8)),
+      rx: 1,
+      fill: ramp.strong,
+      stroke: 'none',
     });
   }
 
@@ -268,18 +270,18 @@ export function renderFormulaBlock(node, theme) {
   if (node.title) {
     commands.push({
       type: 'text',
-      x: round2(align === 'center' ? x + w / 2 : x + (showRule ? 10 : 4)),
-      y: round2(y + 12),
+      x: round2(align === 'center' ? x + w / 2 : x + (showRule ? 12 : 6)),
+      y: round2(y + 15),
       text: node.title,
-      fontSize: 9.5,
+      fontSize: 9.4,
       fontWeight: 'bold',
       align,
-      fill: theme.mutedInk,
+      fill: ramp.ink,
     });
-    topOffset = 16;
+    topOffset = 19;
   }
 
-  const availH = Math.max(16, h - topOffset - 4);
+  const availH = Math.max(16, h - topOffset - 6);
   const rowH = equations.length > 0 ? availH / equations.length : availH;
   for (let i = 0; i < equations.length; i += 1) {
     const eq = String(equations[i]);
@@ -287,9 +289,9 @@ export function renderFormulaBlock(node, theme) {
     commands.push({
       type: 'math',
       id: `${node.id}-eq-${i}`,
-      x: round2(x + (showRule ? 10 : 4)),
+      x: round2(x + (showRule ? 12 : 6)),
       y: round2(rowY),
-      w: round2(w - (showRule ? 14 : 8)),
+      w: round2(w - (showRule ? 18 : 12)),
       h: round2(rowH),
       tex: eq,
       runs: parseTexToRuns(eq),

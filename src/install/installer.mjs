@@ -8,6 +8,7 @@ const EXCLUDED_NAMES = new Set([
   '.git',
   '.github',
   'dist',
+  'docs',
   'out',
   'node_modules',
   'test',

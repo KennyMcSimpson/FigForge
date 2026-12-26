@@ -34,6 +34,22 @@ export function detectCodeLeaksInText(text, fieldName = 'label') {
   return findings;
 }
 
+const SAFE_COLOR_RE = /^(?:none|#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}))$/i;
+
+function validateOptionalColor(val, label, errors) {
+  if (val === undefined || val === null || val === '') return;
+  if (typeof val !== 'string' || !SAFE_COLOR_RE.test(val.trim())) {
+    errors.push(`${label} must be a valid hex color (#RGB / #RRGGBB) or "none" (got: ${String(val).slice(0, 40)})`);
+  }
+}
+
+function validateOptionalFinite(val, label, errors, { min = -1e6, max = 1e6 } = {}) {
+  if (val === undefined) return;
+  if (!isFiniteNumber(val) || val < min || val > max) {
+    errors.push(`${label} must be a finite number in [${min}, ${max}]`);
+  }
+}
+
 function validatePointList(pts, label, errors) {
   if (!Array.isArray(pts) || pts.length === 0) return false;
   for (let i = 0; i < pts.length; i += 1) {
@@ -141,6 +157,12 @@ export function validateSpec(rawSpec) {
     }
     if (isFiniteNumber(p.w) && p.w <= 0) errors.push(`panels[${i}] ("${id}") "w" must be > 0`);
     if (isFiniteNumber(p.h) && p.h <= 0) errors.push(`panels[${i}] ("${id}") "h" must be > 0`);
+    validateOptionalColor(p.fill, `panels[${i}].fill`, errors);
+    validateOptionalColor(p.borderColor, `panels[${i}].borderColor`, errors);
+    validateOptionalColor(p.badgeBg, `panels[${i}].badgeBg`, errors);
+    validateOptionalColor(p.labelColor, `panels[${i}].labelColor`, errors);
+    validateOptionalFinite(p.rx, `panels[${i}].rx`, errors, { min: 0, max: 120 });
+    validateOptionalFinite(p.fontSize, `panels[${i}].fontSize`, errors, { min: 4, max: 48 });
   }
 
   // Nodes
@@ -176,6 +198,41 @@ export function validateSpec(rawSpec) {
         errors.push(err.message);
       }
     }
+    if (n.props && typeof n.props === 'object') {
+      validateOptionalColor(n.props.borderColor, `nodes[${i}].props.borderColor`, errors);
+      validateOptionalColor(n.props.sublabelColor, `nodes[${i}].props.sublabelColor`, errors);
+      validateOptionalColor(n.props.color, `nodes[${i}].props.color`, errors);
+      validateOptionalFinite(n.props.rx, `nodes[${i}].props.rx`, errors, { min: 0, max: 120 });
+      validateOptionalFinite(n.props.fontSize, `nodes[${i}].props.fontSize`, errors, { min: 4, max: 48 });
+      if (n.props.patchGrid !== undefined) {
+        if (
+          !Array.isArray(n.props.patchGrid)
+          || n.props.patchGrid.length !== 2
+          || !isFiniteNumber(n.props.patchGrid[0])
+          || !isFiniteNumber(n.props.patchGrid[1])
+          || n.props.patchGrid[0] < 1
+          || n.props.patchGrid[1] < 1
+          || n.props.patchGrid[0] > 32
+          || n.props.patchGrid[1] > 32
+        ) {
+          errors.push(`nodes[${i}].props.patchGrid must be a [cols, rows] finite pair in 1..32`);
+        }
+      }
+      for (const runsKey of ['labelRuns', 'sublabelRuns']) {
+        if (n.props[runsKey] !== undefined) {
+          if (!Array.isArray(n.props[runsKey])) {
+            errors.push(`nodes[${i}].props.${runsKey} must be an array`);
+          } else {
+            for (let ri = 0; ri < n.props[runsKey].length; ri += 1) {
+              const r = n.props[runsKey][ri];
+              if (!r || typeof r !== 'object' || typeof r.text !== 'string') {
+                errors.push(`nodes[${i}].props.${runsKey}[${ri}] must be an object with string "text"`);
+              }
+            }
+          }
+        }
+      }
+    }
   }
 
   // Edges
@@ -196,6 +253,15 @@ export function validateSpec(rawSpec) {
     if (e.strokeWidth !== undefined && (!isFiniteNumber(e.strokeWidth) || e.strokeWidth <= 0 || e.strokeWidth > 12)) {
       errors.push(`edges[${i}] has invalid strokeWidth: ${e.strokeWidth}`);
     }
+    validateOptionalColor(e.labelBg, `edges[${i}].labelBg`, errors);
+    validateOptionalFinite(e.cornerRadius, `edges[${i}].cornerRadius`, errors, { min: 0, max: 80 });
+    validateOptionalFinite(e.fromOffset, `edges[${i}].fromOffset`, errors, { min: -500, max: 500 });
+    validateOptionalFinite(e.toOffset, `edges[${i}].toOffset`, errors, { min: -500, max: 500 });
+    validateOptionalFinite(e.labelFontSize, `edges[${i}].labelFontSize`, errors, { min: 4, max: 32 });
+    validateOptionalFinite(e.labelDx, `edges[${i}].labelDx`, errors, { min: -500, max: 500 });
+    validateOptionalFinite(e.labelDy, `edges[${i}].labelDy`, errors, { min: -500, max: 500 });
+    validateOptionalFinite(e.busX, `edges[${i}].busX`, errors, { min: -4000, max: 8000 });
+    validateOptionalFinite(e.busY, `edges[${i}].busY`, errors, { min: -4000, max: 8000 });
 
     const hasPoints = Array.isArray(e.points);
     if (hasPoints) {
@@ -235,6 +301,23 @@ export function validateSpec(rawSpec) {
     }
   }
 
+  // Venue preset validation
+  const validVenues = new Set(['cvpr', 'nature', 'systems', 'theory']);
+  let venue = null;
+  if (rawSpec.venue !== undefined && rawSpec.venue !== null && rawSpec.venue !== '') {
+    const v = String(rawSpec.venue).trim().toLowerCase();
+    if (!validVenues.has(v)) {
+      errors.push(`Unknown venue "${rawSpec.venue}". Valid: cvpr, nature, systems, theory`);
+    } else {
+      venue = v;
+    }
+  }
+
+  // Legend placement validation
+  validateOptionalFinite(rawSpec.legendX, 'legendX', errors, { min: 0, max: 4000 });
+  validateOptionalFinite(rawSpec.legendY, 'legendY', errors, { min: 0, max: 3000 });
+  validateOptionalFinite(rawSpec.legendGap, 'legendGap', errors, { min: 4, max: 80 });
+
   // Footer formula validation
   if (rawSpec.footerFormula && typeof rawSpec.footerFormula === 'object') {
     const ff = rawSpec.footerFormula;
@@ -259,6 +342,10 @@ export function validateSpec(rawSpec) {
     direction,
     theme,
     style,
+    venue,
+    legendX: rawSpec.legendX,
+    legendY: rawSpec.legendY,
+    legendGap: rawSpec.legendGap,
     canvas: {
       width: isFiniteNumber(width) ? width : 1080,
       height: isFiniteNumber(height) ? height : 560,

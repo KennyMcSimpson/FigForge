@@ -1,7 +1,16 @@
-import { clamp, hashString, mulberry32, round2, shadeHex } from '../core/util.mjs';
+import {
+  catmullRomToBezierCmds,
+  clamp,
+  hashString,
+  mulberry32,
+  round2,
+  sampleColormap,
+  shadeHex,
+} from '../core/util.mjs';
 
 /**
- * 1. `eeg-traces`: Multi-channel physiological EEG time-series waveforms with channel labels.
+ * 1. `eeg-traces`: Nature BME style multi-channel smooth Bezier EEG waveforms
+ *    with translucent event window and authentic L-shaped calibration scale bar (zero box clutter).
  */
 export function renderEegTraces(node, theme) {
   const { x, y, w, h } = node;
@@ -9,15 +18,15 @@ export function renderEegTraces(node, theme) {
   const channels = Array.isArray(props.channels) && props.channels.length > 0
     ? props.channels
     : ['Fp1', 'C3', 'Cz', 'C4', 'Oz'];
-  const color = theme.resolveRoleColor(node.role, 'primary');
-  const sec = theme.roles.secondary;
-  const topH = node.label ? 15 : 0;
-  const botH = node.sublabel ? 14 : 0;
+  const ramp = theme.resolveRamp(node.role, 'primary');
+  const secRamp = theme.resolveRamp('secondary', 'secondary');
+  const topH = node.label ? 17 : 0;
+  const botH = node.sublabel ? 16 : 0;
   const labelW = 24;
-  const gx = x + labelW + 4;
+  const gx = x + labelW + 5;
   const gy = y + topH + 3;
-  const gw = Math.max(36, w - labelW - 8);
-  const gh = Math.max(24, h - topH - botH - 6);
+  const gw = Math.max(44, w - labelW - 10);
+  const gh = Math.max(30, h - topH - botH - 12);
   const rowH = gh / channels.length;
   const rng = mulberry32(hashString(node.id || 'eeg'));
 
@@ -26,85 +35,146 @@ export function renderEegTraces(node, theme) {
     commands.push({
       type: 'text',
       x: round2(x + w / 2),
-      y: round2(y + 10),
+      y: round2(y + 12),
       text: node.label,
-      fontSize: 9.5,
+      fontSize: 10.0,
       fontWeight: 'bold',
       align: 'center',
       fill: theme.ink,
     });
   }
 
-  // Subtle background band for event window if specified
+  // Soft translucent rounded event/patch window (Nature / LaBraM aesthetic)
   if (props.eventWindow) {
-    const t0 = clamp(Number(props.eventWindow[0] ?? 0.35), 0, 1);
-    const t1 = clamp(Number(props.eventWindow[1] ?? 0.65), t0, 1);
+    const t0 = clamp(Number(props.eventWindow[0] ?? 0.34), 0, 1, 0.34);
+    const t1 = clamp(Number(props.eventWindow[1] ?? 0.66), t0, 1, 0.66);
     commands.push({
       type: 'rect',
       x: round2(gx + gw * t0),
-      y: round2(gy),
+      y: round2(gy - 2),
       w: round2(gw * (t1 - t0)),
-      h: round2(gh),
-      fill: shadeHex(sec, 0.88),
-      stroke: 'none',
+      h: round2(gh + 4),
+      rx: 2,
+      fill: secRamp.wash,
+      stroke: secRamp.border,
+      strokeWidth: 0.6,
+      dash: '3,2.5',
+      opacity: 0.85,
     });
+  }
+  if (props.patchDividers) {
+    const divs = clamp(Number(props.patchDividers), 2, 6, 3);
+    for (let d = 1; d < divs; d += 1) {
+      const dx = gx + (gw * d) / divs;
+      commands.push({
+        type: 'line',
+        x1: round2(dx),
+        y1: round2(gy - 1),
+        x2: round2(dx),
+        y2: round2(gy + gh + 1),
+        stroke: '#94A3B8',
+        strokeWidth: 0.65,
+        dash: '2.5,2.5',
+      });
+    }
   }
 
   for (let ch = 0; ch < channels.length; ch += 1) {
     const cy = gy + (ch + 0.5) * rowH;
+    const isHl = props.highlightChannel === channels[ch];
+
+    // Subtle baseline guide
+    commands.push({
+      type: 'line',
+      x1: round2(gx),
+      y1: round2(cy),
+      x2: round2(gx + gw),
+      y2: round2(cy),
+      stroke: theme.hairline,
+      strokeWidth: 0.45,
+      opacity: 0.6,
+    });
+
     commands.push({
       type: 'text',
       x: round2(x + labelW),
       y: round2(cy + 3),
       text: String(channels[ch]),
       fontSize: 8.8,
+      fontWeight: isHl ? 'bold' : 'normal',
       align: 'end',
-      fill: theme.mutedInk,
+      fill: isHl ? secRamp.ink : theme.mutedInk,
     });
 
+    // Smooth physiological delta/theta/alpha/beta oscillations via cubic Bezier Catmull-Rom
     const pts = [];
-    const samples = 44;
-    const f1 = 2.5 + rng() * 2.5;
-    const f2 = 6.5 + rng() * 4.5;
+    const samples = 56;
+    const f1 = 2.2 + rng() * 1.4;
+    const f2 = 6.2 + rng() * 2.4;
+    const f3 = 11.5 + rng() * 3.0;
     const ph1 = rng() * Math.PI * 2;
     const ph2 = rng() * Math.PI * 2;
-    const amp = rowH * 0.34;
+    const ph3 = rng() * Math.PI * 2;
+    const amp = rowH * 0.35;
     for (let s = 0; s <= samples; s += 1) {
       const t = s / samples;
-      const burst = props.eventWindow && t >= 0.35 && t <= 0.65 ? 1.45 : 1.0;
+      const inWin = props.eventWindow && t >= (props.eventWindow[0] ?? 0.34) && t <= (props.eventWindow[1] ?? 0.66);
+      const env = inWin ? 1.0 + 0.45 * Math.sin(((t - (props.eventWindow[0] ?? 0.34)) / Math.max(0.05, (props.eventWindow[1] ?? 0.66) - (props.eventWindow[0] ?? 0.34))) * Math.PI) : 1.0;
       const val =
-        (Math.sin(t * Math.PI * 2 * f1 + ph1) * 0.55 +
-          Math.sin(t * Math.PI * 2 * f2 + ph2) * 0.32 +
-          (rng() - 0.5) * 0.22) *
+        (Math.sin(t * Math.PI * 2 * f1 + ph1) * 0.46 +
+          Math.sin(t * Math.PI * 2 * f2 + ph2) * 0.34 +
+          Math.sin(t * Math.PI * 2 * f3 + ph3) * 0.18) *
         amp *
-        burst;
+        env;
       pts.push([round2(gx + t * gw), round2(cy + val)]);
     }
-    const chColor = props.highlightChannel === channels[ch] ? sec : color;
+
     commands.push({
-      type: 'polyline',
-      points: pts,
+      type: 'path',
+      cmds: catmullRomToBezierCmds(pts, false, 0.55),
       fill: 'none',
-      stroke: chColor,
-      strokeWidth: props.highlightChannel === channels[ch] ? 1.35 : 0.95,
+      stroke: isHl ? secRamp.strong : ramp.strong,
+      strokeWidth: isHl ? 1.4 : 0.95,
     });
   }
 
-  // Hairline bottom axis
+  // Authentic Nature L-shaped calibration scale bar at bottom-right (clear of eventWindow)
+  const sx = gx + gw - 32;
+  const sy = gy + gh + 8;
   commands.push({
-    type: 'line',
-    x1: round2(gx),
-    y1: round2(gy + gh + 1),
-    x2: round2(gx + gw),
-    y2: round2(gy + gh + 1),
-    stroke: theme.hairline,
-    strokeWidth: 0.8,
+    type: 'polyline',
+    points: [
+      [round2(sx), round2(sy - 9)],
+      [round2(sx), round2(sy)],
+      [round2(sx + 30), round2(sy)],
+    ],
+    fill: 'none',
+    stroke: theme.mutedInk,
+    strokeWidth: 1.0,
+  });
+  commands.push({
+    type: 'text',
+    x: round2(sx - 3),
+    y: round2(sy - 1),
+    text: props.ampScale || '50 \u00b5V',
+    fontSize: 9.0,
+    align: 'end',
+    fill: theme.mutedInk,
+  });
+  commands.push({
+    type: 'text',
+    x: round2(sx + 15),
+    y: round2(sy + 9),
+    text: props.timeScale || '0.5 s',
+    fontSize: 9.0,
+    align: 'center',
+    fill: theme.mutedInk,
   });
 
   if (node.sublabel) {
     commands.push({
       type: 'text',
-      x: round2(x + w / 2),
+      x: round2(gx + gw * 0.38),
       y: round2(y + h - 2),
       text: node.sublabel,
       fontSize: 8.8,
@@ -117,20 +187,19 @@ export function renderEegTraces(node, theme) {
 }
 
 /**
- * 2. `emg-burst`: Surface EMG raw bursts + rectified RMS activation envelope.
+ * 2. `emg-burst`: Surface EMG bipolar contraction bursts + silky Bezier RMS activation envelope.
  */
 export function renderEmgBurst(node, theme) {
   const { x, y, w, h } = node;
-  const props = node.props || {};
-  const color = theme.resolveRoleColor(node.role, 'secondary');
-  const envColor = theme.roles.primary;
-  const topH = node.label ? 15 : 0;
-  const botH = node.sublabel ? 14 : 0;
-  const gx = x + 6;
-  const gy = y + topH + 3;
-  const gw = Math.max(36, w - 12);
-  const gh = Math.max(24, h - topH - botH - 6);
-  const midY = gy + gh * 0.55;
+  const ramp = theme.resolveRamp(node.role, 'secondary');
+  const envRamp = theme.resolveRamp('primary', 'primary');
+  const topH = node.label ? 17 : 0;
+  const botH = node.sublabel ? 15 : 0;
+  const gx = x + 8;
+  const gy = y + topH + 4;
+  const gw = Math.max(40, w - 16);
+  const gh = Math.max(28, h - topH - botH - 8);
+  const midY = gy + gh * 0.58;
   const rng = mulberry32(hashString(node.id || 'emg'));
 
   const commands = [];
@@ -138,29 +207,41 @@ export function renderEmgBurst(node, theme) {
     commands.push({
       type: 'text',
       x: round2(x + w / 2),
-      y: round2(y + 10),
+      y: round2(y + 12),
       text: node.label,
-      fontSize: 9.5,
+      fontSize: 10.0,
       fontWeight: 'bold',
       align: 'center',
       fill: theme.ink,
     });
   }
 
-  const samples = 64;
+  const samples = 96;
   const rawPts = [];
   const envPts = [];
   for (let i = 0; i <= samples; i += 1) {
     const t = i / samples;
-    // Two muscle contraction bursts around t=0.28 and t=0.72
-    const b1 = Math.exp(-(((t - 0.28) / 0.11) ** 2));
-    const b2 = Math.exp(-(((t - 0.72) / 0.13) ** 2));
-    const env = 0.08 + 0.88 * Math.max(b1, b2);
-    const osc = Math.sin(i * 2.3) * 0.65 + (rng() - 0.5) * 0.7;
-    rawPts.push([round2(gx + t * gw), round2(midY + osc * env * gh * 0.38)]);
-    envPts.push([round2(gx + t * gw), round2(midY - env * gh * 0.42)]);
+    const b1 = Math.exp(-(((t - 0.28) / 0.105) ** 2));
+    const b2 = Math.exp(-(((t - 0.72) / 0.125) ** 2));
+    const env = 0.07 + 0.88 * Math.max(b1, b2);
+    const osc = Math.sin(i * 2.15) * 0.62 + (rng() - 0.5) * 0.72;
+    rawPts.push([round2(gx + t * gw), round2(midY + osc * env * gh * 0.36)]);
+    if (i % 3 === 0) {
+      envPts.push([round2(gx + t * gw), round2(midY - env * gh * 0.46)]);
+    }
   }
 
+  // Soft translucent RMS envelope area fill
+  const fillPts = [[round2(gx), round2(midY)], ...envPts, [round2(gx + gw), round2(midY)]];
+  commands.push({
+    type: 'polygon',
+    points: fillPts,
+    fill: envRamp.wash,
+    stroke: 'none',
+    opacity: 0.9,
+  });
+
+  // Zero baseline
   commands.push({
     type: 'line',
     x1: round2(gx),
@@ -168,22 +249,27 @@ export function renderEmgBurst(node, theme) {
     x2: round2(gx + gw),
     y2: round2(midY),
     stroke: theme.hairline,
-    strokeWidth: 0.7,
-    dash: '3,2',
+    strokeWidth: 0.75,
+    dash: '3,2.5',
   });
+
+  // Raw bipolar sEMG trace
   commands.push({
     type: 'polyline',
     points: rawPts,
     fill: 'none',
-    stroke: shadeHex(color, 0.25),
-    strokeWidth: 0.8,
+    stroke: ramp.strong,
+    strokeWidth: 0.78,
+    opacity: 0.78,
   });
+
+  // Smooth cubic Bezier RMS activation envelope
   commands.push({
-    type: 'polyline',
-    points: envPts,
+    type: 'path',
+    cmds: catmullRomToBezierCmds(envPts, false, 0.5),
     fill: 'none',
-    stroke: envColor,
-    strokeWidth: 1.5,
+    stroke: envRamp.strong,
+    strokeWidth: 1.6,
   });
 
   if (node.sublabel) {
@@ -201,96 +287,144 @@ export function renderEmgBurst(node, theme) {
 }
 
 /**
- * 3. `spectrogram`: Time-frequency power spectrogram (STFT / Morlet wavelet).
+ * 3. `spectrogram`: Smooth high-resolution Morlet time-frequency spectrogram (procedural viridis/batlow raster)
+ *    with despined Nature axes, vertical colorbar, and smooth colormap vector fallback.
  */
 export function renderSpectrogram(node, theme) {
   const { x, y, w, h } = node;
   const props = node.props || {};
-  const cols = clamp(Number(props.cols ?? 12), 6, 18);
-  const rows = clamp(Number(props.rows ?? 8), 4, 14);
-  const primary = theme.resolveRoleColor(node.role, 'primary');
-  const hot = theme.roles.secondary;
-  const topH = node.label ? 15 : 0;
-  const botH = node.sublabel ? 14 : 0;
-  const gx = x + 14;
-  const gy = y + topH + 2;
-  const gw = Math.max(24, w - 18);
-  const gh = Math.max(20, h - topH - botH - 6);
-  const cw = gw / cols;
-  const ch = gh / rows;
-  const rng = mulberry32(hashString(node.id || 'spec'));
+  const cmapName = props.colormap || theme.colormap || 'viridis';
+  const topH = node.label ? 17 : 0;
+  const botH = node.sublabel ? 15 : 0;
+  const leftAxisW = 19;
+  const cbW = 8;
+  const cbGap = 6;
+  const gx = x + leftAxisW;
+  const gy = y + topH + 3;
+  const gw = Math.max(32, w - leftAxisW - cbW - cbGap - 4);
+  const gh = Math.max(26, h - topH - botH - 8);
 
   const commands = [];
   if (node.label) {
     commands.push({
       type: 'text',
       x: round2(x + w / 2),
-      y: round2(y + 10),
+      y: round2(y + 12),
       text: node.label,
-      fontSize: 9.5,
+      fontSize: 10.0,
       fontWeight: 'bold',
       align: 'center',
       fill: theme.ink,
     });
   }
 
-  for (let r = 0; r < rows; r += 1) {
-    for (let c = 0; c < cols; c += 1) {
-      const fx = c / (cols - 1);
-      const fy = 1 - r / (rows - 1);
-      // Alpha/Beta rhythmic band peak around mid-frequency and mid-time
-      const peak = Math.exp(-(((fx - 0.52) / 0.28) ** 2 + ((fy - 0.42) / 0.24) ** 2));
-      const energy = clamp(peak * 0.85 + rng() * 0.2, 0, 1);
-      const cellColor = energy > 0.58
-        ? shadeHex(hot, clamp(0.65 - (energy - 0.58) * 1.3, 0.05, 0.7))
-        : shadeHex(primary, clamp(0.92 - energy * 0.9, 0.25, 0.95));
-      commands.push({
+  // Smooth vector fallback grid for Visio or Python-less builds
+  const fbCols = 18;
+  const fbRows = 10;
+  const cw = gw / fbCols;
+  const ch = gh / fbRows;
+  const fallbackCommands = [];
+  for (let r = 0; r < fbRows; r += 1) {
+    for (let c = 0; c < fbCols; c += 1) {
+      const fx = c / (fbCols - 1);
+      const fy = 1 - r / (fbRows - 1);
+      const val = clamp(
+        0.2 * Math.exp(-fy * 2.2) +
+          0.74 * Math.exp(-(((fx - 0.48) / 0.22) ** 2 + ((fy - 0.34) / 0.16) ** 2)) +
+          0.45 * Math.exp(-(((fx - 0.58) / 0.18) ** 2 + ((fy - 0.60) / 0.14) ** 2)),
+        0.04,
+        0.98,
+      );
+      fallbackCommands.push({
         type: 'rect',
         x: round2(gx + c * cw),
         y: round2(gy + r * ch),
-        w: round2(cw + 0.3),
-        h: round2(ch + 0.3),
-        fill: cellColor,
+        w: round2(cw + 0.35),
+        h: round2(ch + 0.35),
+        fill: sampleColormap(cmapName, val),
         stroke: 'none',
       });
     }
   }
 
   commands.push({
-    type: 'rect',
+    type: 'procedural-image',
+    id: `proc-${node.id}-spec`,
+    kind: 'spectrogram',
     x: round2(gx),
     y: round2(gy),
     w: round2(gw),
     h: round2(gh),
+    rx: 4,
+    widthPx: 260,
+    heightPx: 130,
+    colormap: cmapName,
+    seed: hashString(node.id || 'spec') % 10000,
+    fallbackCommands,
+  });
+
+  // Despined L-axes (left + bottom only, publication journal standard)
+  commands.push({
+    type: 'polyline',
+    points: [
+      [round2(gx), round2(gy)],
+      [round2(gx), round2(gy + gh)],
+      [round2(gx + gw), round2(gy + gh)],
+    ],
     fill: 'none',
     stroke: theme.ink,
-    strokeWidth: 0.85,
+    strokeWidth: 0.9,
   });
 
   // Compact Hz tick labels
   commands.push({
     type: 'text',
     x: round2(gx - 3),
-    y: round2(gy + 7),
-    text: props.maxFreq || '40',
-    fontSize: 8.8,
+    y: round2(gy + 7.5),
+    text: props.maxFreq || '45',
+    fontSize: 8.4,
     align: 'end',
     fill: theme.mutedInk,
   });
   commands.push({
     type: 'text',
     x: round2(gx - 3),
+    y: round2(gy + gh / 2 + 2.5),
+    text: 'Hz',
+    fontSize: 8.4,
+    fontStyle: 'italic',
+    align: 'end',
+    fill: theme.subtleInk,
+  });
+  commands.push({
+    type: 'text',
+    x: round2(gx - 3),
     y: round2(gy + gh),
     text: props.minFreq || '1',
-    fontSize: 8.8,
+    fontSize: 8.4,
     align: 'end',
     fill: theme.mutedInk,
+  });
+
+  // Smooth continuous vertical colorbar on right (linearGradient, zero step banding)
+  const cbx = gx + gw + cbGap;
+  commands.push({
+    type: 'rect',
+    x: round2(cbx),
+    y: round2(gy),
+    w: cbW,
+    h: round2(gh),
+    rx: 2,
+    fill: theme.resolveRoleColor(node.role, 'primary'),
+    gradFill: { from: sampleColormap(cmapName, 0.94), to: sampleColormap(cmapName, 0.08), dir: 'v' },
+    stroke: theme.hairline,
+    strokeWidth: 0.65,
   });
 
   if (node.sublabel) {
     commands.push({
       type: 'text',
-      x: round2(x + w / 2),
+      x: round2(gx + gw / 2),
       y: round2(y + h - 2),
       text: node.sublabel,
       fontSize: 8.8,
@@ -302,135 +436,150 @@ export function renderSpectrogram(node, theme) {
 }
 
 /**
- * 4. `topomap`: 10-20 EEG scalp topography map with nose, ears, contour activation, and electrode dots.
+ * 4. `topomap`: MNE-Python publication-grade 10-20 EEG scalp topography map
+ *    with smooth antialiased dipole interpolation + vector Bezier head, nose, ears & 10-20 electrodes.
  */
 export function renderTopomap(node, theme) {
   const { x, y, w, h } = node;
   const props = node.props || {};
-  const primary = theme.resolveRoleColor(node.role, 'primary');
-  const hot = theme.roles.secondary;
-  const topH = node.label ? 15 : 0;
-  const botH = node.sublabel ? 14 : 0;
-  const availW = w - 12;
-  const availH = h - topH - botH - 10;
-  const radius = Math.max(14, Math.min(availW, availH) * 0.44);
+  const focus = props.focus || 'motor';
+  const cmapName = props.colormap || theme.divergingMap || 'rdbu';
+  const topH = node.label ? 17 : 0;
+  const botH = node.sublabel ? 15 : 0;
+  const availW = w - 14;
+  const availH = h - topH - botH - 12;
+  const radius = Math.max(18, Math.min(availW, availH) * 0.44);
   const cx = x + w / 2;
-  const cy = y + topH + 6 + radius;
+  const cy = y + topH + 8 + radius;
 
   const commands = [];
   if (node.label) {
     commands.push({
       type: 'text',
       x: round2(cx),
-      y: round2(y + 10),
+      y: round2(y + 12),
       text: node.label,
-      fontSize: 9.5,
+      fontSize: 10.0,
       fontWeight: 'bold',
       align: 'center',
       fill: theme.ink,
     });
   }
 
-  // Nose triangle
+  // Smooth vector fallback for Visio / Python-less environments
+  const primary = theme.resolveRoleColor(node.role, 'primary');
+  const hot = theme.roles.secondary;
+  const fallbackCommands = [
+    {
+      type: 'ellipse',
+      cx: round2(cx),
+      cy: round2(cy),
+      rx: round2(radius),
+      ry: round2(radius),
+      fill: '#F2F5F8',
+      stroke: 'none',
+    },
+    {
+      type: 'ellipse',
+      cx: round2(cx - radius * 0.38),
+      cy: round2(cy - radius * 0.02),
+      rx: round2(radius * 0.38),
+      ry: round2(radius * 0.42),
+      fill: shadeHex(hot, 0.35),
+      stroke: 'none',
+      opacity: 0.72,
+    },
+    {
+      type: 'ellipse',
+      cx: round2(cx + radius * 0.38),
+      cy: round2(cy - radius * 0.02),
+      rx: round2(radius * 0.36),
+      ry: round2(radius * 0.4),
+      fill: shadeHex(primary, 0.38),
+      stroke: 'none',
+      opacity: 0.72,
+    },
+  ];
+
+  // Anatomically curved vector nose & ears (behind scalp disc)
   commands.push({
-    type: 'polygon',
-    points: [
-      [round2(cx - radius * 0.16), round2(cy - radius * 0.96)],
-      [round2(cx), round2(cy - radius * 1.16)],
-      [round2(cx + radius * 0.16), round2(cy - radius * 0.96)],
+    type: 'path',
+    cmds: [
+      { op: 'M', x: round2(cx - radius * 0.14), y: round2(cy - radius * 0.96) },
+      { op: 'Q', x: round2(cx), y: round2(cy - radius * 1.15), cx: round2(cx - radius * 0.05), cy: round2(cy - radius * 1.13) },
+      { op: 'Q', x: round2(cx + radius * 0.14), y: round2(cy - radius * 0.96), cx: round2(cx + radius * 0.05), cy: round2(cy - radius * 1.13) },
     ],
     fill: '#FFFFFF',
     stroke: theme.ink,
-    strokeWidth: 1.0,
-  });
-
-  // Left & right ears
-  commands.push({
-    type: 'ellipse',
-    cx: round2(cx - radius * 1.02),
-    cy: round2(cy),
-    rx: round2(radius * 0.09),
-    ry: round2(radius * 0.22),
-    fill: '#FFFFFF',
-    stroke: theme.ink,
-    strokeWidth: 0.9,
+    strokeWidth: 1.05,
   });
   commands.push({
-    type: 'ellipse',
-    cx: round2(cx + radius * 1.02),
-    cy: round2(cy),
-    rx: round2(radius * 0.09),
-    ry: round2(radius * 0.22),
+    type: 'path',
+    cmds: [
+      { op: 'M', x: round2(cx - radius * 0.97), y: round2(cy - radius * 0.18) },
+      { op: 'C', x1: round2(cx - radius * 1.13), y1: round2(cy - radius * 0.18), x2: round2(cx - radius * 1.13), y2: round2(cy + radius * 0.18), x: round2(cx - radius * 0.97), y: round2(cy + radius * 0.18) },
+    ],
     fill: '#FFFFFF',
     stroke: theme.ink,
-    strokeWidth: 0.9,
+    strokeWidth: 0.95,
+  });
+  commands.push({
+    type: 'path',
+    cmds: [
+      { op: 'M', x: round2(cx + radius * 0.97), y: round2(cy - radius * 0.18) },
+      { op: 'C', x1: round2(cx + radius * 1.13), y1: round2(cy - radius * 0.18), x2: round2(cx + radius * 1.13), y2: round2(cy + radius * 0.18), x: round2(cx + radius * 0.97), y: round2(cy + radius * 0.18) },
+    ],
+    fill: '#FFFFFF',
+    stroke: theme.ink,
+    strokeWidth: 0.95,
   });
 
-  // Head circle
+  // High-res smooth MNE-style dipole potential field with antialiased circular alpha mask
+  commands.push({
+    type: 'procedural-image',
+    id: `proc-${node.id}-topo`,
+    kind: 'topomap',
+    x: round2(cx - radius),
+    y: round2(cy - radius),
+    w: round2(radius * 2),
+    h: round2(radius * 2),
+    sizePx: 220,
+    focus,
+    colormap: cmapName,
+    seed: hashString(node.id || 'topo') % 10000,
+    fallbackCommands,
+  });
+
+  // Crisp vector scalp ring over topomap edge
   commands.push({
     type: 'ellipse',
     cx: round2(cx),
     cy: round2(cy),
     rx: round2(radius),
     ry: round2(radius),
-    fill: shadeHex(primary, 0.88),
+    fill: 'none',
     stroke: theme.ink,
     strokeWidth: 1.15,
   });
-
-  // Sensorimotor / cortical activation lobes (e.g. C3/C4 focal activation)
-  const focus = props.focus || 'motor'; // 'motor' | 'frontal' | 'occipital'
-  const lobes = focus === 'frontal'
-    ? [{ dx: 0, dy: -0.42, rx: 0.42, ry: 0.28, c: hot }]
-    : focus === 'occipital'
-      ? [{ dx: 0, dy: 0.45, rx: 0.44, ry: 0.26, c: hot }]
-      : [
-          { dx: -0.4, dy: -0.02, rx: 0.32, ry: 0.36, c: hot },
-          { dx: 0.4, dy: -0.02, rx: 0.28, ry: 0.32, c: primary },
-        ];
-
-  for (const lobe of lobes) {
-    commands.push({
-      type: 'ellipse',
-      cx: round2(cx + radius * lobe.dx),
-      cy: round2(cy + radius * lobe.dy),
-      rx: round2(radius * lobe.rx),
-      ry: round2(radius * lobe.ry),
-      fill: shadeHex(lobe.c, 0.42),
-      stroke: lobe.c,
-      strokeWidth: 0.7,
-      opacity: 0.82,
-    });
-    commands.push({
-      type: 'ellipse',
-      cx: round2(cx + radius * lobe.dx),
-      cy: round2(cy + radius * lobe.dy),
-      rx: round2(radius * lobe.rx * 0.55),
-      ry: round2(radius * lobe.ry * 0.55),
-      fill: shadeHex(lobe.c, 0.15),
-      stroke: 'none',
-      opacity: 0.88,
-    });
-  }
 
   // Standard 10-20 electrode sites
   const sites = [
     [-0.28, -0.66], [0.28, -0.66],
     [-0.52, -0.34], [0, -0.36], [0.52, -0.34],
-    [-0.64, 0], [-0.32, 0], [0, 0], [0.32, 0], [0.64, 0],
-    [-0.5, 0.36], [0, 0.36], [0.5, 0.36],
-    [-0.26, 0.66], [0.26, 0.66],
+    [-0.66, 0], [-0.34, 0], [0, 0], [0.34, 0], [0.66, 0],
+    [-0.52, 0.36], [0, 0.36], [0.52, 0.36],
+    [-0.28, 0.66], [0.28, 0.66],
   ];
   for (const [sx, sy] of sites) {
     commands.push({
       type: 'ellipse',
       cx: round2(cx + radius * sx),
       cy: round2(cy + radius * sy),
-      rx: 1.6,
-      ry: 1.6,
+      rx: 1.45,
+      ry: 1.45,
       fill: theme.ink,
       stroke: '#FFFFFF',
-      strokeWidth: 0.4,
+      strokeWidth: 0.45,
     });
   }
 
@@ -449,7 +598,7 @@ export function renderTopomap(node, theme) {
 }
 
 /**
- * 5. `filter-bank`: Frequency bandpass filter bank curves (delta, theta, alpha, beta, gamma).
+ * 5. `filter-bank`: Smooth Bezier Gaussian bandpass curves with soft translucent pastel fills.
  */
 export function renderFilterBank(node, theme) {
   const { x, y, w, h } = node;
@@ -457,14 +606,14 @@ export function renderFilterBank(node, theme) {
   const bands = Array.isArray(props.bands) && props.bands.length > 0
     ? props.bands
     : ['\u03b4', '\u03b8', '\u03b1', '\u03b2', '\u03b3'];
-  const primary = theme.resolveRoleColor(node.role, 'primary');
-  const sec = theme.roles.secondary;
-  const topH = node.label ? 15 : 0;
-  const botH = node.sublabel ? 14 : 0;
+  const ramp = theme.resolveRamp(node.role, 'primary');
+  const secRamp = theme.resolveRamp('secondary', 'secondary');
+  const topH = node.label ? 17 : 0;
+  const botH = node.sublabel ? 15 : 0;
   const gx = x + 6;
   const gy = y + topH + 4;
-  const gw = Math.max(36, w - 12);
-  const gh = Math.max(22, h - topH - botH - 14);
+  const gw = Math.max(40, w - 12);
+  const gh = Math.max(24, h - topH - botH - 16);
   const baseY = gy + gh;
 
   const commands = [];
@@ -472,9 +621,9 @@ export function renderFilterBank(node, theme) {
     commands.push({
       type: 'text',
       x: round2(x + w / 2),
-      y: round2(y + 10),
+      y: round2(y + 12),
       text: node.label,
-      fontSize: 9.5,
+      fontSize: 10.0,
       fontWeight: 'bold',
       align: 'center',
       fill: theme.ink,
@@ -482,32 +631,39 @@ export function renderFilterBank(node, theme) {
   }
 
   for (let b = 0; b < bands.length; b += 1) {
-    const center = (b + 0.8) / (bands.length + 0.6);
-    const spread = 0.13;
-    const isHighlight = props.highlightBand === bands[b] || b === 2 || b === 3;
-    const c = isHighlight ? sec : primary;
+    const center = (b + 0.78) / (bands.length + 0.56);
+    const spread = 0.125;
+    const isHighlight = props.highlightBand === bands[b] || (!props.highlightBand && (b === 2 || b === 3));
+    const bandRamp = isHighlight ? secRamp : ramp;
     const pts = [];
-    for (let s = 0; s <= 28; s += 1) {
-      const t = s / 28;
+    for (let s = 0; s <= 24; s += 1) {
+      const t = s / 24;
       const v = Math.exp(-(((t - center) / spread) ** 2));
       pts.push([round2(gx + t * gw), round2(baseY - v * gh * 0.86)]);
     }
     commands.push({
-      type: 'polyline',
-      points: pts,
+      type: 'polygon',
+      points: [[round2(gx), round2(baseY)], ...pts, [round2(gx + gw), round2(baseY)]],
+      fill: bandRamp.fill,
+      stroke: 'none',
+      opacity: isHighlight ? 0.55 : 0.34,
+    });
+    commands.push({
+      type: 'path',
+      cmds: catmullRomToBezierCmds(pts, false, 0.5),
       fill: 'none',
-      stroke: c,
-      strokeWidth: isHighlight ? 1.5 : 1.05,
+      stroke: bandRamp.strong,
+      strokeWidth: isHighlight ? 1.55 : 1.0,
     });
     commands.push({
       type: 'text',
       x: round2(gx + center * gw),
-      y: round2(baseY + 9),
+      y: round2(baseY + 10),
       text: String(bands[b]),
-      fontSize: 8.8,
+      fontSize: 9.0,
       fontWeight: isHighlight ? 'bold' : 'normal',
       align: 'center',
-      fill: isHighlight ? c : theme.mutedInk,
+      fill: isHighlight ? bandRamp.ink : theme.mutedInk,
     });
   }
 
@@ -525,7 +681,141 @@ export function renderFilterBank(node, theme) {
     commands.push({
       type: 'text',
       x: round2(x + w / 2),
-      y: round2(y + h - 1),
+      y: round2(y + h - 1.5),
+      text: node.sublabel,
+      fontSize: 8.8,
+      align: 'center',
+      fill: theme.mutedInk,
+    });
+  }
+  return { commands, isPlainBox: false };
+}
+
+/**
+ * 6. `brain-cortex` (NEW — Nature Neuroscience / EEG lateral cortex editorial silhouette)
+ *    with smooth sulci lines and translucent cortical activation focus.
+ */
+export function renderBrainCortex(node, theme) {
+  const { x, y, w, h } = node;
+  const props = node.props || {};
+  const ramp = theme.resolveRamp(node.role, 'primary');
+  const secRamp = theme.resolveRamp('secondary', 'secondary');
+  const topH = node.label ? 17 : 0;
+  const botH = node.sublabel ? 15 : 0;
+  const bx = x + 6;
+  const by = y + topH + 4;
+  const bw = Math.max(40, w - 12);
+  const bh = Math.max(30, h - topH - botH - 8);
+  const mx = (u) => round2(bx + u * bw);
+  const my = (v) => round2(by + v * bh);
+
+  const commands = [];
+  if (node.label) {
+    commands.push({
+      type: 'text',
+      x: round2(x + w / 2),
+      y: round2(y + 12),
+      text: node.label,
+      fontSize: 10.0,
+      fontWeight: 'bold',
+      align: 'center',
+      fill: theme.ink,
+    });
+  }
+
+  // Smooth lateral cerebral cortex contour (zero drop shadow, pure Nature print line)
+  commands.push({
+    type: 'path',
+    cmds: [
+      { op: 'M', x: mx(0.14), y: my(0.62) },
+      { op: 'C', x1: mx(0.04), y1: my(0.45), x2: mx(0.08), y2: my(0.18), x: mx(0.32), y: my(0.10) },
+      { op: 'C', x1: mx(0.56), y1: my(0.03), x2: mx(0.86), y2: my(0.14), x: mx(0.92), y: my(0.42) },
+      { op: 'C', x1: mx(0.96), y1: my(0.60), x2: mx(0.84), y2: my(0.76), x: mx(0.68), y: my(0.76) },
+      { op: 'C', x1: mx(0.66), y1: my(0.88), x2: mx(0.52), y2: my(0.92), x: mx(0.44), y: my(0.80) },
+      { op: 'C', x1: mx(0.30), y1: my(0.82), x2: mx(0.20), y2: my(0.74), x: mx(0.14), y: my(0.62) },
+      { op: 'Z' },
+    ],
+    fill: '#F4F6F8',
+    stroke: '#475569',
+    strokeWidth: 1.0,
+  });
+
+  // Soft translucent motor/frontal cortical activation zone
+  const fx = props.region === 'frontal' ? 0.28 : props.region === 'occipital' ? 0.78 : 0.48;
+  const fy = props.region === 'frontal' ? 0.36 : props.region === 'occipital' ? 0.50 : 0.30;
+  commands.push({
+    type: 'ellipse',
+    cx: mx(fx),
+    cy: my(fy),
+    rx: round2(bw * 0.17),
+    ry: round2(bh * 0.18),
+    fill: secRamp.border,
+    stroke: secRamp.strong,
+    strokeWidth: 0.75,
+    opacity: 0.48,
+  });
+  commands.push({
+    type: 'ellipse',
+    cx: mx(fx),
+    cy: my(fy),
+    rx: round2(bw * 0.085),
+    ry: round2(bh * 0.09),
+    fill: secRamp.strong,
+    stroke: 'none',
+    opacity: 0.65,
+  });
+
+  // Subtle anatomical sulci curves
+  commands.push({
+    type: 'path',
+    cmds: [
+      { op: 'M', x: mx(0.46), y: my(0.10) },
+      { op: 'C', x1: mx(0.44), y1: my(0.26), x2: mx(0.42), y2: my(0.40), x: mx(0.38), y: my(0.50) },
+    ],
+    fill: 'none',
+    stroke: '#7A8C99',
+    strokeWidth: 0.85,
+  });
+  commands.push({
+    type: 'path',
+    cmds: [
+      { op: 'M', x: mx(0.24), y: my(0.56) },
+      { op: 'C', x1: mx(0.40), y1: my(0.52), x2: mx(0.56), y2: my(0.48), x: mx(0.72), y: my(0.42) },
+    ],
+    fill: 'none',
+    stroke: '#7A8C99',
+    strokeWidth: 0.85,
+  });
+  commands.push({
+    type: 'path',
+    cmds: [
+      { op: 'M', x: mx(0.64), y: my(0.18) },
+      { op: 'Q', cx: mx(0.68), cy: my(0.32), x: mx(0.78), y: my(0.40) },
+    ],
+    fill: 'none',
+    stroke: '#94A3B8',
+    strokeWidth: 0.75,
+  });
+
+  // Micro-electrode contact dots over target cortex
+  for (const [dx, dy] of [[-0.06, -0.05], [0, -0.02], [0.06, 0.02], [-0.04, 0.06], [0.04, 0.08]]) {
+    commands.push({
+      type: 'ellipse',
+      cx: mx(fx + dx),
+      cy: my(fy + dy),
+      rx: 1.5,
+      ry: 1.5,
+      fill: ramp.ink,
+      stroke: '#FFFFFF',
+      strokeWidth: 0.45,
+    });
+  }
+
+  if (node.sublabel) {
+    commands.push({
+      type: 'text',
+      x: round2(x + w / 2),
+      y: round2(y + h - 2),
       text: node.sublabel,
       fontSize: 8.8,
       align: 'center',

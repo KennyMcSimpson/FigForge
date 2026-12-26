@@ -1,5 +1,5 @@
 import { buildZipBuffer } from './zip.mjs';
-import { clamp, escXml, normalizeHex, round4 } from '../core/util.mjs';
+import { blendHex, clamp, escXml, flattenPathCmds, normalizeHex, round4 } from '../core/util.mjs';
 import { runsToPlainUnicode } from '../primitives/formula.mjs';
 
 const PT_PER_IN = 72;
@@ -12,9 +12,16 @@ function flipY(yPt, pageHeightPt) {
   return round4((pageHeightPt - Number(yPt)) / PT_PER_IN);
 }
 
-function normColor(c, fallback = '#1A2433') {
+function normColor(c, fallback = '#1C2A33') {
   if (!c || c === 'none') return null;
   return normalizeHex(c, fallback);
+}
+
+function effectiveFill(cmd) {
+  if (cmd.gradFill && cmd.gradFill.from && cmd.gradFill.to) {
+    return blendHex(cmd.gradFill.from, cmd.gradFill.to, 0.45);
+  }
+  return cmd.fill;
 }
 
 function buildLineCells(stroke, strokeWidth = 1.0, dash = null, opts = {}) {
@@ -64,6 +71,7 @@ function rectShapeXml(id, name, xPt, yPt, wPt, hPt, pageH, opts = {}) {
   const pinX = round4(ptToIn(xPt) + wIn / 2);
   const pinY = round4(flipY(yPt, pageH) - hIn / 2);
   const roundIn = opts.rx ? ptToIn(opts.rx) : 0;
+  const fillVal = effectiveFill(opts);
 
   return `    <Shape ID="${id}" Type="Shape" NameU="${escXml(name)}" Name="${escXml(name)}" LineStyle="0" FillStyle="0" TextStyle="0">
       <Cell N="PinX" V="${pinX}"/>
@@ -76,12 +84,12 @@ function rectShapeXml(id, name, xPt, yPt, wPt, hPt, pageH, opts = {}) {
       <Cell N="FlipX" V="0"/>
       <Cell N="FlipY" V="0"/>
       <Cell N="ResizeMode" V="0"/>
-      ${buildFillCells(opts.fill, opts.opacity)}
+      ${buildFillCells(fillVal, opts.opacity)}
       ${buildLineCells(opts.stroke, opts.strokeWidth, opts.dash)}
       ${roundIn > 0 ? `<Cell N="Rounding" V="${roundIn}" U="IN"/>` : ''}
       <Cell N="ShdwPattern" V="0"/>
       <Section N="Geometry" IX="0">
-        <Cell N="NoFill" V="${normColor(opts.fill) ? '0' : '1'}"/>
+        <Cell N="NoFill" V="${normColor(fillVal) ? '0' : '1'}"/>
         <Cell N="NoLine" V="${normColor(opts.stroke) ? '0' : '1'}"/>
         <Cell N="NoShow" V="0"/>
         <Cell N="NoSnap" V="0"/>
@@ -100,6 +108,7 @@ function ellipseShapeXml(id, name, cxPt, cyPt, rxPt, ryPt, pageH, opts = {}) {
   const hIn = Math.max(0.02, ptToIn(ryPt * 2));
   const pinX = ptToIn(cxPt);
   const pinY = flipY(cyPt, pageH);
+  const fillVal = effectiveFill(opts);
 
   const segs = 28;
   const rows = [];
@@ -121,11 +130,11 @@ function ellipseShapeXml(id, name, cxPt, cyPt, rxPt, ryPt, pageH, opts = {}) {
       <Cell N="FlipX" V="0"/>
       <Cell N="FlipY" V="0"/>
       <Cell N="ResizeMode" V="0"/>
-      ${buildFillCells(opts.fill, opts.opacity)}
+      ${buildFillCells(fillVal, opts.opacity)}
       ${buildLineCells(opts.stroke, opts.strokeWidth, opts.dash)}
       <Cell N="ShdwPattern" V="0"/>
       <Section N="Geometry" IX="0">
-        <Cell N="NoFill" V="${normColor(opts.fill) ? '0' : '1'}"/>
+        <Cell N="NoFill" V="${normColor(fillVal) ? '0' : '1'}"/>
         <Cell N="NoLine" V="${normColor(opts.stroke) ? '0' : '1'}"/>
         <Cell N="NoShow" V="0"/>
         <Cell N="NoSnap" V="0"/>
@@ -154,6 +163,7 @@ function pathShapeXml(id, name, pointsPt, closed, pageH, opts = {}) {
   const hIn = Math.max(0.02, round4(maxY - minY));
   const pinX = round4(minX + wIn / 2);
   const pinY = round4(minY + hIn / 2);
+  const fillVal = effectiveFill(opts);
 
   const pathPts = closed ? [...ptsIn, ptsIn[0]] : ptsIn;
   const rows = pathPts.map(([ix, iy], idx) => {
@@ -173,17 +183,88 @@ function pathShapeXml(id, name, pointsPt, closed, pageH, opts = {}) {
       <Cell N="FlipX" V="0"/>
       <Cell N="FlipY" V="0"/>
       <Cell N="ResizeMode" V="0"/>
-      ${closed ? buildFillCells(opts.fill, opts.opacity) : '<Cell N="FillPattern" V="0"/>'}
+      ${closed ? buildFillCells(fillVal, opts.opacity) : '<Cell N="FillPattern" V="0"/>'}
       ${buildLineCells(opts.stroke, opts.strokeWidth, opts.dash, { arrowStart: opts.arrowStart, arrowEnd: opts.arrowEnd })}
       <Cell N="ShdwPattern" V="0"/>
       <Section N="Geometry" IX="0">
-        <Cell N="NoFill" V="${closed && normColor(opts.fill) ? '0' : '1'}"/>
+        <Cell N="NoFill" V="${closed && normColor(fillVal) ? '0' : '1'}"/>
         <Cell N="NoLine" V="${normColor(opts.stroke) ? '0' : '1'}"/>
         <Cell N="NoShow" V="0"/>
         <Cell N="NoSnap" V="0"/>
         <Cell N="NoQuickDrag" V="0"/>
 ${rows.join('\n')}
       </Section>
+    </Shape>`;
+}
+
+function multiPathShapeXml(id, name, subpathsSpec, pageH, opts = {}) {
+  const validSubs = (subpathsSpec || [])
+    .map((sp) => {
+      const rawPts = Array.isArray(sp) ? sp : sp?.pts;
+      const closed = Array.isArray(sp) ? false : Boolean(sp?.closed);
+      const pts = (rawPts || []).filter((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+      return { pts, closed };
+    })
+    .filter((sp) => sp.pts.length >= 2)
+    .slice(0, 128);
+  if (validSubs.length === 0) return '';
+  if (validSubs.length === 1) return pathShapeXml(id, name, validSubs[0].pts, validSubs[0].closed, pageH, opts);
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const subsIn = validSubs.map((sp) => ({
+    closed: sp.closed,
+    pts: sp.pts.map(([px, py]) => {
+      const ix = ptToIn(px);
+      const iy = flipY(py, pageH);
+      if (ix < minX) minX = ix;
+      if (iy < minY) minY = iy;
+      if (ix > maxX) maxX = ix;
+      if (iy > maxY) maxY = iy;
+      return [ix, iy];
+    }),
+  }));
+  const wIn = Math.max(0.02, round4(maxX - minX));
+  const hIn = Math.max(0.02, round4(maxY - minY));
+  const pinX = round4(minX + wIn / 2);
+  const pinY = round4(minY + hIn / 2);
+  const fillVal = effectiveFill(opts);
+  const anyClosed = subsIn.some((s) => s.closed);
+
+  const geomSections = subsIn.map((sub, secIdx) => {
+    const pathPts = sub.closed ? [...sub.pts, sub.pts[0]] : sub.pts;
+    const rows = pathPts.map(([ix, iy], idx) => {
+      const lx = round4(ix - minX);
+      const ly = round4(iy - minY);
+      return `        <Row T="${idx === 0 ? 'MoveTo' : 'LineTo'}" IX="${idx + 1}"><Cell N="X" V="${lx}"/><Cell N="Y" V="${ly}"/></Row>`;
+    });
+    return `      <Section N="Geometry" IX="${secIdx}">
+        <Cell N="NoFill" V="${sub.closed && normColor(fillVal) ? '0' : '1'}"/>
+        <Cell N="NoLine" V="${normColor(opts.stroke) ? '0' : '1'}"/>
+        <Cell N="NoShow" V="0"/>
+        <Cell N="NoSnap" V="0"/>
+        <Cell N="NoQuickDrag" V="0"/>
+${rows.join('\n')}
+      </Section>`;
+  });
+
+  return `    <Shape ID="${id}" Type="Shape" NameU="${escXml(name)}" Name="${escXml(name)}" LineStyle="0" FillStyle="0" TextStyle="0">
+      <Cell N="PinX" V="${pinX}"/>
+      <Cell N="PinY" V="${pinY}"/>
+      <Cell N="Width" V="${wIn}"/>
+      <Cell N="Height" V="${hIn}"/>
+      <Cell N="LocPinX" V="${round4(wIn / 2)}" F="Width*0.5"/>
+      <Cell N="LocPinY" V="${round4(hIn / 2)}" F="Height*0.5"/>
+      <Cell N="Angle" V="0"/>
+      <Cell N="FlipX" V="0"/>
+      <Cell N="FlipY" V="0"/>
+      <Cell N="ResizeMode" V="0"/>
+      ${anyClosed ? buildFillCells(fillVal, opts.opacity) : '<Cell N="FillPattern" V="0"/>'}
+      ${buildLineCells(opts.stroke, opts.strokeWidth, opts.dash, { arrowStart: opts.arrowStart, arrowEnd: opts.arrowEnd })}
+      <Cell N="ShdwPattern" V="0"/>
+${geomSections.join('\n')}
     </Shape>`;
 }
 
@@ -249,10 +330,10 @@ function textShapeXml(id, name, xPt, yPt, wPt, hPt, pageH, text, opts = {}) {
   const pinX = round4(ptToIn(xPt) + wIn / 2);
   const pinY = round4(flipY(yPt, pageH) - hIn / 2);
   const sizeIn = round4(Number(opts.fontSize ?? 9.5) / PT_PER_IN);
-  const color = normColor(opts.fill, '#1A2433');
+  const color = normColor(opts.fill, '#1C2A33');
   const styleBits = (opts.bold ? 1 : 0) | (opts.italic ? 2 : 0);
   const horzAlign = opts.align === 'center' || opts.align === 'middle' ? 1 : (opts.align === 'end' || opts.align === 'right' ? 2 : 0);
-  const fontFace = opts.serif ? 'Georgia' : 'Arial';
+  const fontFace = opts.sans ? 'Arial' : 'Times New Roman';
 
   return `    <Shape ID="${id}" Type="Shape" NameU="${escXml(name)}" Name="${escXml(name)}" LineStyle="0" FillStyle="0" TextStyle="0">
       <Cell N="PinX" V="${pinX}"/>
@@ -302,7 +383,7 @@ function textShapeXml(id, name, xPt, yPt, wPt, hPt, pageH, text, opts = {}) {
 }
 
 /**
- * Export Scene IR to a zero-dependency, Visio-2024-verified [MS-VSDX] native editable .vsdx Buffer.
+ * Export Scene IR to a zero-dependency, Visio-2024-verified [MS-VSDX] native editable .vsdx Buffer (v2).
  */
 export function exportVsdxBuffer(scene) {
   const { width, height } = scene.canvas;
@@ -328,6 +409,39 @@ export function exportVsdxBuffer(scene) {
       case 'polyline':
         shapes.push(pathShapeXml(nextId++, `${prefix}_polyline`, cmd.points, false, height, cmd));
         break;
+      case 'path': {
+        const subCmdGroups = [];
+        let curGroup = [];
+        for (const c of cmd.cmds || []) {
+          if (c.op === 'M' && curGroup.length > 0) {
+            subCmdGroups.push(curGroup);
+            curGroup = [c];
+          } else {
+            curGroup.push(c);
+          }
+        }
+        if (curGroup.length > 0) subCmdGroups.push(curGroup);
+        const isGroupFinite = (g) => g.every((c) => {
+          if (c.op === 'Z') return true;
+          if (c.op === 'M' || c.op === 'L') return Number.isFinite(c.x) && Number.isFinite(c.y);
+          if (c.op === 'Q') return [c.cx, c.cy, c.x, c.y].every(Number.isFinite);
+          if (c.op === 'C') return [c.x1, c.y1, c.x2, c.y2, c.x, c.y].every(Number.isFinite);
+          return false;
+        });
+        const subs = subCmdGroups
+          .filter(isGroupFinite)
+          .map((g) => ({
+            pts: flattenPathCmds(g, 8).filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1])),
+            closed: g.some((c) => c.op === 'Z'),
+          }))
+          .filter((s) => s.pts.length >= 2);
+        if (subs.length > 1) {
+          shapes.push(multiPathShapeXml(nextId++, `${prefix}_path`, subs, height, cmd));
+        } else if (subs.length === 1) {
+          shapes.push(pathShapeXml(nextId++, `${prefix}_path`, subs[0].pts, subs[0].closed, height, cmd));
+        }
+        break;
+      }
       case 'line':
         shapes.push(
           pathShapeXml(
@@ -348,19 +462,27 @@ export function exportVsdxBuffer(scene) {
         break;
       case 'text': {
         const fs = Number(cmd.fontSize ?? 9.5);
-        const estW = Math.max(30, String(cmd.text || '').length * fs * 0.65 + 12);
+        const displayText = Array.isArray(cmd.runs) && cmd.runs.length > 0
+          ? cmd.runs.filter((r) => r && typeof r === 'object').map((r) => String(r.text ?? '')).join('')
+          : String(cmd.text || '');
+        const estW = Math.max(30, displayText.length * fs * 0.65 + 12);
         const boxH = Math.max(14, fs * 1.45);
         let tx = cmd.x;
         if (cmd.align === 'center' || cmd.align === 'middle') tx = cmd.x - estW / 2;
         else if (cmd.align === 'end' || cmd.align === 'right') tx = cmd.x - estW;
         const ty = cmd.y - fs * 0.95;
+        const cmdFam = String(cmd.fontFamily || '');
+        const forceSerif = /Times|STIX|Georgia|Serif/i.test(cmdFam);
+        const forceSans = /Helvetica|Arial|Segoe|sans-serif/i.test(cmdFam);
+        const useSans = forceSans ? true : (forceSerif ? false : Boolean(scene.theme.style.preferSans));
         shapes.push(
-          textShapeXml(nextId++, `${prefix}_text`, tx, ty, estW, boxH, height, String(cmd.text || ''), {
+          textShapeXml(nextId++, `${prefix}_text`, tx, ty, estW, boxH, height, displayText, {
             fontSize: fs,
             bold: cmd.fontWeight === 'bold',
             italic: cmd.fontStyle === 'italic',
             align: cmd.align,
             fill: cmd.fill || scene.theme.ink,
+            sans: useSans,
           }),
         );
         break;
@@ -378,15 +500,19 @@ export function exportVsdxBuffer(scene) {
         );
         break;
       }
+      case 'procedural-image': {
+        // Visio receives native editable vector fallback primitives directly
+        for (const fc of cmd.fallbackCommands || []) emitCmd(fc, `${prefix}_proc`);
+        break;
+      }
       case 'image': {
-        // Explicit labeled vector placeholder when raster image-slot assets are present
         shapes.push(
           rectShapeXml(nextId++, `${prefix}_image_frame`, cmd.x, cmd.y, cmd.w, cmd.h, height, {
             fill: '#F1F5F9',
             stroke: '#94A3B8',
             strokeWidth: 0.9,
             dash: '3,2',
-            rx: 3,
+            rx: 4,
           }),
         );
         shapes.push(
@@ -394,7 +520,7 @@ export function exportVsdxBuffer(scene) {
             fontSize: 8.5,
             italic: true,
             align: 'center',
-            fill: '#526071',
+            fill: '#526575',
           }),
         );
         break;
@@ -422,8 +548,9 @@ export function exportVsdxBuffer(scene) {
 
   for (const e of scene.edges) {
     const connId = nextId++;
+    const edgePts = e.pathCmds && e.pathCmds.length >= 2 ? flattenPathCmds(e.pathCmds, 6) : e.points;
     shapes.push(
-      connector1DShapeXml(connId, `edge_${e.id}`, e.points, height, {
+      connector1DShapeXml(connId, `edge_${e.id}`, edgePts.length >= 2 ? edgePts : e.points, height, {
         stroke: e.stroke,
         strokeWidth: e.strokeWidth,
         dash: e.dash,
@@ -442,15 +569,32 @@ export function exportVsdxBuffer(scene) {
       );
     }
     if (e.label && e.labelPos) {
+      if (e.labelPill) {
+        emitCmd(
+          {
+            type: 'rect',
+            x: e.labelPill.x,
+            y: e.labelPill.y,
+            w: e.labelPill.w,
+            h: e.labelPill.h,
+            rx: e.labelPill.rx,
+            fill: e.labelPill.fill,
+            stroke: e.labelPill.stroke,
+            strokeWidth: e.labelPill.strokeWidth,
+            opacity: e.labelPill.opacity,
+          },
+          `edge_pill_${e.id}`,
+        );
+      }
       emitCmd(
         {
           type: 'text',
           x: e.labelPos.x,
           y: e.labelPos.y,
           text: e.label,
-          fontSize: 8.8,
+          fontSize: e.labelPill?.fontSize || 8.5,
           align: 'center',
-          fill: scene.theme.mutedInk,
+          fill: e.labelPill?.textColor || scene.theme.mutedInk,
         },
         `edge_lbl_${e.id}`,
       );
@@ -495,8 +639,8 @@ export function exportVsdxBuffer(scene) {
 <cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <dc:title>${escXml(scene.spec.title)}</dc:title>
   <dc:creator>FigForge</dc:creator>
-  <dcterms:created xsi:type="dcterms:W3CDTF">2026-12-25T00:00:00Z</dcterms:created>
-  <dcterms:modified xsi:type="dcterms:W3CDTF">2026-12-25T00:00:00Z</dcterms:modified>
+  <dcterms:created xsi:type="dcterms:W3CDTF">2026-12-26T00:00:00Z</dcterms:created>
+  <dcterms:modified xsi:type="dcterms:W3CDTF">2026-12-26T00:00:00Z</dcterms:modified>
 </cp:coreProperties>`;
 
   const appXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -504,7 +648,7 @@ export function exportVsdxBuffer(scene) {
   <Application>FigForge</Application>
 </Properties>`;
 
-  // Strict MS-VSDX xs:sequence: DocumentSettings -> Colors -> FaceNames -> StyleSheets -> DocumentSheet
+  const r = scene.theme.roles;
   const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <VisioDocument xmlns="http://schemas.microsoft.com/office/visio/2012/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xml:space="preserve">
   <DocumentSettings TopPage="0" DefaultTextStyle="0" DefaultLineStyle="0" DefaultFillStyle="0" DefaultGuideStyle="0">
@@ -521,11 +665,13 @@ export function exportVsdxBuffer(scene) {
   <Colors>
     <ColorEntry IX="0" RGB="#000000"/>
     <ColorEntry IX="1" RGB="#FFFFFF"/>
-    <ColorEntry IX="2" RGB="#1A2433"/>
-    <ColorEntry IX="3" RGB="#2B5B84"/>
-    <ColorEntry IX="4" RGB="#C94A38"/>
+    <ColorEntry IX="2" RGB="${normColor(scene.theme.ink, '#1C2A33')}"/>
+    <ColorEntry IX="3" RGB="${normColor(r.primary, '#3B74B5')}"/>
+    <ColorEntry IX="4" RGB="${normColor(r.secondary, '#D96B43')}"/>
+    <ColorEntry IX="5" RGB="${normColor(r.accent, '#4F9A68')}"/>
   </Colors>
   <FaceNames>
+    <FaceName NameU="Times New Roman" UnicodeRanges="-536859905 -1073711037 9 0" CharSets="536871423 0" Panose="2 2 6 3 5 4 5 2 3 4" Flags="325"/>
     <FaceName NameU="Arial" UnicodeRanges="-536859905 -1073711037 9 0" CharSets="536871423 0" Panose="2 11 6 4 2 2 2 2 2 4" Flags="325"/>
     <FaceName NameU="Georgia" UnicodeRanges="-536859905 -1073711037 9 0" CharSets="536871423 0" Panose="2 4 5 2 5 4 5 2 3 3" Flags="325"/>
   </FaceNames>
@@ -535,7 +681,7 @@ export function exportVsdxBuffer(scene) {
       <Cell N="EnableFillProps" V="1"/>
       <Cell N="EnableTextProps" V="1"/>
       <Cell N="LineWeight" V="0.0139" U="PT"/>
-      <Cell N="LineColor" V="#1A2433"/>
+      <Cell N="LineColor" V="${normColor(scene.theme.ink, '#1C2A33')}"/>
       <Cell N="LinePattern" V="1"/>
       <Cell N="FillForegnd" V="#FFFFFF"/>
       <Cell N="FillBkgnd" V="#FFFFFF"/>
@@ -544,7 +690,7 @@ export function exportVsdxBuffer(scene) {
       <Section N="Character">
         <Row IX="0">
           <Cell N="Font" V="Arial"/>
-          <Cell N="Color" V="#1A2433"/>
+          <Cell N="Color" V="${normColor(scene.theme.ink, '#1C2A33')}"/>
           <Cell N="Style" V="0"/>
           <Cell N="Size" V="0.1319" U="PT"/>
         </Row>

@@ -4,6 +4,7 @@ import {
   clamp,
   escXml,
   hashString,
+  pathCmdsToSvgD,
   pointsToSvgPath,
   round2,
   sanitizeSvgForRender,
@@ -43,8 +44,122 @@ export function hydrateMathAssets(scene, options = {}) {
   return assets;
 }
 
+/**
+ * Enrich Scene IR procedural scientific rasters (smooth Morlet spectrograms, MNE scalp topomaps)
+ * via a single batched Python call, falling back cleanly to pure vector primitives if unavailable.
+ */
+export function hydrateProceduralAssets(scene, options = {}) {
+  if (scene.proceduralAssetsHydrated) return scene.proceduralAssets || {};
+  const assets = {};
+  if (!scene.proceduralItems || scene.proceduralItems.length === 0 || options.disablePythonProcedural) {
+    scene.proceduralAssets = assets;
+    scene.proceduralAssetsHydrated = true;
+    return assets;
+  }
+
+  const payload = {
+    items: scene.proceduralItems.map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      widthPx: item.widthPx,
+      heightPx: item.heightPx,
+      sizePx: item.sizePx,
+      colormap: item.colormap,
+      focus: item.focus,
+      seed: item.seed,
+    })),
+  };
+
+  const res = runPyHelper('procedural', payload);
+  if (res && res.ok && res.results) {
+    for (const [id, entry] of Object.entries(res.results)) {
+      if (entry && entry.ok && typeof entry.dataUri === 'string') {
+        try {
+          assets[id] = { ok: true, dataUri: assertSafeImageSrc(entry.dataUri, `procedural[${id}]`) };
+        } catch {
+          // Ignore malformed data URI and use pure vector fallback
+        }
+      }
+    }
+  }
+  scene.proceduralAssets = assets;
+  scene.proceduralAssetsHydrated = true;
+  return assets;
+}
+
+function createDefsCollector(forPdf = false) {
+  const gradMap = new Map();
+  const clipMap = new Map();
+  let usedSmShadow = false;
+  let usedMdShadow = false;
+
+  return {
+    forPdf,
+    registerGradient(gradFill) {
+      if (!gradFill || !gradFill.from || !gradFill.to) return null;
+      const dir = gradFill.dir || 'v';
+      const key = `${gradFill.from}|${gradFill.to}|${dir}`;
+      if (!gradMap.has(key)) {
+        const id = `ff-grad-${hashString(key).toString(36)}`;
+        let coords = 'x1="0%" y1="0%" x2="0%" y2="100%"';
+        if (dir === 'h') coords = 'x1="0%" y1="0%" x2="100%" y2="0%"';
+        else if (dir === 'diag') coords = 'x1="0%" y1="0%" x2="100%" y2="100%"';
+        gradMap.set(
+          key,
+          {
+            id,
+            xml: `    <linearGradient id="${id}" ${coords}><stop offset="0%" stop-color="${escXml(gradFill.from)}"/><stop offset="100%" stop-color="${escXml(gradFill.to)}"/></linearGradient>`,
+          },
+        );
+      }
+      return `url(#${gradMap.get(key).id})`;
+    },
+    registerClipRect(x, y, w, h, rx) {
+      const key = `${round2(x)}|${round2(y)}|${round2(w)}|${round2(h)}|${round2(rx)}`;
+      if (!clipMap.has(key)) {
+        const id = `ff-clip-${hashString(key).toString(36)}`;
+        clipMap.set(key, {
+          id,
+          xml: `    <clipPath id="${id}"><rect x="${round2(x)}" y="${round2(y)}" width="${round2(w)}" height="${round2(h)}" rx="${round2(rx)}" ry="${round2(rx)}"/></clipPath>`,
+        });
+      }
+      return `url(#${clipMap.get(key).id})`;
+    },
+    markShadow(level) {
+      if (forPdf) return null;
+      if (level === 'md') {
+        usedMdShadow = true;
+        return 'url(#ff-shadow-md)';
+      }
+      if (level === 'sm' || level === true) {
+        usedSmShadow = true;
+        return 'url(#ff-shadow-sm)';
+      }
+      return null;
+    },
+    buildDefsXml() {
+      const items = [];
+      if (!forPdf && usedSmShadow) {
+        items.push(
+          '    <filter id="ff-shadow-sm" x="-12%" y="-12%" width="128%" height="136%"><feDropShadow dx="0" dy="1.4" stdDeviation="2.2" flood-color="#0F172A" flood-opacity="0.065"/></filter>',
+        );
+      }
+      if (!forPdf && usedMdShadow) {
+        items.push(
+          '    <filter id="ff-shadow-md" x="-14%" y="-14%" width="132%" height="142%"><feDropShadow dx="0" dy="2.8" stdDeviation="4.4" flood-color="#0F172A" flood-opacity="0.085"/></filter>',
+        );
+      }
+      for (const g of gradMap.values()) items.push(g.xml);
+      for (const c of clipMap.values()) items.push(c.xml);
+      if (items.length === 0) return '';
+      return `  <defs>\n${items.join('\n')}\n  </defs>\n`;
+    },
+  };
+}
+
 function renderRunsTspan(runs, baseFontSize) {
-  return runs
+  return (runs || [])
+    .filter((r) => r && typeof r === 'object')
     .map((r) => {
       const attrs = [];
       if (r.italic) attrs.push('font-style="italic"');
@@ -56,23 +171,35 @@ function renderRunsTspan(runs, baseFontSize) {
         attrs.push(`font-size="${round2(baseFontSize * 0.72)}"`);
         attrs.push('baseline-shift="super"');
       }
-      return `<tspan${attrs.length ? ' ' + attrs.join(' ') : ''}>${escXml(r.text)}</tspan>`;
+      return `<tspan${attrs.length ? ' ' + attrs.join(' ') : ''}>${escXml(String(r.text ?? ''))}</tspan>`;
     })
     .join('');
 }
 
-function renderCommandSvg(cmd, theme, mathAssets, seedSalt) {
+function resolveFill(cmd, defs) {
+  if (cmd.gradFill && cmd.gradFill.from && cmd.gradFill.to) {
+    const url = defs.registerGradient(cmd.gradFill);
+    if (url) return url;
+  }
+  return cmd.fill || 'none';
+}
+
+function renderCommandSvg(cmd, theme, mathAssets, proceduralAssets, defs, seedSalt) {
   const roughness = theme.style.roughness || 0;
   const safeOpacity = cmd.opacity !== undefined ? clamp(cmd.opacity, 0, 1, 1) : 1;
   const opacityAttr = safeOpacity < 1 ? ` opacity="${round2(safeOpacity)}"` : '';
   const dashAttr = cmd.dash ? ` stroke-dasharray="${escXml(cmd.dash)}"` : '';
+  const useShadow = Boolean(cmd.shadow) && theme.style.useElevation !== false;
 
   switch (cmd.type) {
     case 'rect': {
-      const fill = cmd.fill || 'none';
+      const fill = resolveFill(cmd, defs);
       const stroke = cmd.stroke || 'none';
       const sw = cmd.strokeWidth ?? theme.style.strokeWidth;
-      if (roughness > 0 && stroke !== 'none' && (!cmd.rx || cmd.rx <= 2)) {
+      const rx = Number(cmd.rx || 0);
+      const rxAttr = rx > 0 ? ` rx="${round2(rx)}" ry="${round2(rx)}"` : '';
+
+      if (roughness > 0 && stroke !== 'none' && rx <= 2) {
         const { x, y, w, h } = cmd;
         const p1 = wobbleLinePoints(x, y, x + w, y, hashString(`${seedSalt}-t`), roughness);
         const p2 = wobbleLinePoints(x + w, y, x + w, y + h, hashString(`${seedSalt}-r`), roughness);
@@ -81,12 +208,33 @@ function renderCommandSvg(cmd, theme, mathAssets, seedSalt) {
         const d = pointsToSvgPath([...p1, ...p2.slice(1), ...p3.slice(1), ...p4.slice(1)], true);
         return `<path d="${d}" fill="${escXml(fill)}" stroke="${escXml(stroke)}" stroke-width="${round2(sw)}"${dashAttr}${opacityAttr} stroke-linejoin="round"/>`;
       }
-      const rxAttr = cmd.rx ? ` rx="${round2(cmd.rx)}" ry="${round2(cmd.rx)}"` : '';
-      return `<rect x="${round2(cmd.x)}" y="${round2(cmd.y)}" width="${round2(cmd.w)}" height="${round2(cmd.h)}"${rxAttr} fill="${escXml(fill)}" stroke="${escXml(stroke)}" stroke-width="${round2(sw)}"${dashAttr}${opacityAttr}/>`;
+
+      const pieces = [];
+      if (useShadow) {
+        if (defs.forPdf) {
+          // Pure vector subtle elevation shadow — zero SVG <filter>, avoids Chromium 360404666 text rasterization
+          const dy = cmd.shadow === 'md' ? 2.6 : 1.5;
+          const op = cmd.shadow === 'md' ? 0.055 : 0.04;
+          pieces.push(
+            `<rect x="${round2(cmd.x + 0.4)}" y="${round2(cmd.y + dy)}" width="${round2(cmd.w)}" height="${round2(cmd.h)}"${rxAttr} fill="#0F172A" opacity="${op}"/>`,
+          );
+        } else {
+          // Emit shadow strictly on this background rect (never wrapping <text>)
+          const filterUrl = defs.markShadow(cmd.shadow);
+          pieces.push(
+            `<rect x="${round2(cmd.x)}" y="${round2(cmd.y)}" width="${round2(cmd.w)}" height="${round2(cmd.h)}"${rxAttr} fill="${escXml(fill)}" stroke="${escXml(stroke)}" stroke-width="${round2(sw)}"${dashAttr}${opacityAttr} filter="${filterUrl}"/>`,
+          );
+          return pieces.join('\n');
+        }
+      }
+      pieces.push(
+        `<rect x="${round2(cmd.x)}" y="${round2(cmd.y)}" width="${round2(cmd.w)}" height="${round2(cmd.h)}"${rxAttr} fill="${escXml(fill)}" stroke="${escXml(stroke)}" stroke-width="${round2(sw)}"${dashAttr}${opacityAttr}/>`,
+      );
+      return pieces.join('\n');
     }
 
     case 'polygon': {
-      const fill = cmd.fill || 'none';
+      const fill = resolveFill(cmd, defs);
       const stroke = cmd.stroke || 'none';
       const sw = cmd.strokeWidth ?? theme.style.strokeWidth;
       const pts = cmd.points || [];
@@ -101,23 +249,37 @@ function renderCommandSvg(cmd, theme, mathAssets, seedSalt) {
         return `<path d="${pointsToSvgPath(all, true)}" fill="${escXml(fill)}" stroke="${escXml(stroke)}" stroke-width="${round2(sw)}"${dashAttr}${opacityAttr} stroke-linejoin="round"/>`;
       }
       const ptStr = pts.map(([px, py]) => `${round2(px)},${round2(py)}`).join(' ');
-      return `<polygon points="${ptStr}" fill="${escXml(fill)}" stroke="${escXml(stroke)}" stroke-width="${round2(sw)}"${dashAttr}${opacityAttr} stroke-linejoin="round"/>`;
+      const filterAttr = useShadow && !defs.forPdf ? ` filter="${defs.markShadow(cmd.shadow)}"` : '';
+      return `<polygon points="${ptStr}" fill="${escXml(fill)}" stroke="${escXml(stroke)}" stroke-width="${round2(sw)}"${dashAttr}${opacityAttr}${filterAttr} stroke-linejoin="round"/>`;
     }
 
     case 'ellipse': {
-      const fill = cmd.fill || 'none';
+      const fill = resolveFill(cmd, defs);
       const stroke = cmd.stroke || 'none';
       const sw = cmd.strokeWidth ?? theme.style.strokeWidth;
-      return `<ellipse cx="${round2(cmd.cx)}" cy="${round2(cmd.cy)}" rx="${round2(cmd.rx)}" ry="${round2(cmd.ry)}" fill="${escXml(fill)}" stroke="${escXml(stroke)}" stroke-width="${round2(sw)}"${dashAttr}${opacityAttr}/>`;
+      const filterAttr = useShadow && !defs.forPdf ? ` filter="${defs.markShadow(cmd.shadow)}"` : '';
+      return `<ellipse cx="${round2(cmd.cx)}" cy="${round2(cmd.cy)}" rx="${round2(cmd.rx)}" ry="${round2(cmd.ry)}" fill="${escXml(fill)}" stroke="${escXml(stroke)}" stroke-width="${round2(sw)}"${dashAttr}${opacityAttr}${filterAttr}/>`;
     }
 
     case 'polyline': {
-      const fill = cmd.fill || 'none';
+      const fill = resolveFill(cmd, defs);
       const stroke = cmd.stroke || theme.ink;
       const sw = cmd.strokeWidth ?? theme.style.strokeWidth;
       const pts = cmd.points || [];
       const ptStr = pts.map(([px, py]) => `${round2(px)},${round2(py)}`).join(' ');
       return `<polyline points="${ptStr}" fill="${escXml(fill)}" stroke="${escXml(stroke)}" stroke-width="${round2(sw)}"${dashAttr}${opacityAttr} stroke-linecap="round" stroke-linejoin="round"/>`;
+    }
+
+    case 'path': {
+      const d = pathCmdsToSvgD(cmd.cmds);
+      if (!d) return '';
+      const fill = resolveFill(cmd, defs);
+      const stroke = cmd.stroke || 'none';
+      const sw = cmd.strokeWidth ?? theme.style.strokeWidth;
+      const cap = cmd.lineCap || 'round';
+      const join = cmd.lineJoin || 'round';
+      const filterAttr = useShadow && !defs.forPdf ? ` filter="${defs.markShadow(cmd.shadow)}"` : '';
+      return `<path d="${d}" fill="${escXml(fill)}" stroke="${escXml(stroke)}" stroke-width="${round2(sw)}"${dashAttr}${opacityAttr}${filterAttr} stroke-linecap="${escXml(cap)}" stroke-linejoin="${escXml(join)}"/>`;
     }
 
     case 'line': {
@@ -131,13 +293,13 @@ function renderCommandSvg(cmd, theme, mathAssets, seedSalt) {
 
       if (cmd.arrowEnd) {
         const len = Math.hypot(cmd.x2 - cmd.x1, cmd.y2 - cmd.y1) || 1;
-        const shorten = Math.min(5.5, len * 0.25);
+        const shorten = Math.min(5.2, len * 0.25);
         endX = cmd.x2 - ((cmd.x2 - cmd.x1) / len) * shorten;
         endY = cmd.y2 - ((cmd.y2 - cmd.y1) / len) * shorten;
       }
       if (cmd.arrowStart) {
         const len = Math.hypot(cmd.x2 - cmd.x1, cmd.y2 - cmd.y1) || 1;
-        const shorten = Math.min(5.5, len * 0.25);
+        const shorten = Math.min(5.2, len * 0.25);
         startX = cmd.x1 + ((cmd.x2 - cmd.x1) / len) * shorten;
         startY = cmd.y1 + ((cmd.y2 - cmd.y1) / len) * shorten;
       }
@@ -150,12 +312,12 @@ function renderCommandSvg(cmd, theme, mathAssets, seedSalt) {
       }
 
       if (cmd.arrowEnd) {
-        const poly = arrowHeadPolygon(cmd.x2, cmd.y2, cmd.x1, cmd.y1, 7.2, 3.0);
+        const poly = arrowHeadPolygon(cmd.x2, cmd.y2, cmd.x1, cmd.y1, 5.6, 2.2);
         const ptStr = poly.map(([px, py]) => `${px},${py}`).join(' ');
         pieces.push(`<polygon points="${ptStr}" fill="${escXml(stroke)}" stroke="none"${opacityAttr}/>`);
       }
       if (cmd.arrowStart) {
-        const poly = arrowHeadPolygon(cmd.x1, cmd.y1, cmd.x2, cmd.y2, 7.2, 3.0);
+        const poly = arrowHeadPolygon(cmd.x1, cmd.y1, cmd.x2, cmd.y2, 5.6, 2.2);
         const ptStr = poly.map(([px, py]) => `${px},${py}`).join(' ');
         pieces.push(`<polygon points="${ptStr}" fill="${escXml(stroke)}" stroke="none"${opacityAttr}/>`);
       }
@@ -169,8 +331,12 @@ function renderCommandSvg(cmd, theme, mathAssets, seedSalt) {
       const fs = round2(cmd.fontSize ?? 9.5);
       const fw = cmd.fontWeight ? ` font-weight="${escXml(cmd.fontWeight)}"` : '';
       const fst = cmd.fontStyle ? ` font-style="${escXml(cmd.fontStyle)}"` : '';
+      const ls = cmd.letterSpacing ? ` letter-spacing="${round2(cmd.letterSpacing)}"` : '';
       const fill = cmd.fill || theme.ink;
-      return `<text x="${round2(cmd.x)}" y="${round2(cmd.y)}" font-family="${escXml(family)}" font-size="${fs}" text-anchor="${anchor}" fill="${escXml(fill)}"${fw}${fst}${opacityAttr}>${escXml(cmd.text)}</text>`;
+      const inner = Array.isArray(cmd.runs) && cmd.runs.length > 0
+        ? renderRunsTspan(cmd.runs, fs)
+        : escXml(cmd.text);
+      return `<text x="${round2(cmd.x)}" y="${round2(cmd.y)}" font-family="${escXml(family)}" font-size="${fs}" text-anchor="${anchor}" fill="${escXml(fill)}"${fw}${fst}${ls}${opacityAttr}>${inner}</text>`;
     }
 
     case 'math': {
@@ -180,8 +346,7 @@ function renderCommandSvg(cmd, theme, mathAssets, seedSalt) {
         const vb = rawVb.every((v) => Number.isFinite(v)) && rawVb[2] > 0 && rawVb[3] > 0 ? rawVb : [0, 0, 100, 16];
         const rawW = vb[2];
         const rawH = vb[3];
-        // Fit within target box cleanly while preserving crisp publication legibility
-        const scale = Math.min(1.22, cmd.w / Math.max(rawW, 1), cmd.h / Math.max(rawH, 1));
+        const scale = Math.min(1.25, cmd.w / Math.max(rawW, 1), cmd.h / Math.max(rawH, 1));
         const dispW = round2(rawW * scale);
         const dispH = round2(rawH * scale);
         let dx = cmd.x;
@@ -190,7 +355,6 @@ function renderCommandSvg(cmd, theme, mathAssets, seedSalt) {
         const dy = cmd.y + (cmd.h - dispH) / 2;
         return `<g id="math-${escXml(cmd.id)}" data-tex="${escXml(cmd.tex)}"><svg x="${round2(dx)}" y="${round2(dy)}" width="${dispW}" height="${dispH}" viewBox="${vb.join(' ')}">${sanitizeSvgForRender(asset.innerSvg)}</svg></g>`;
       }
-      // Clean Unicode + structured sub/sup tspan fallback (zero raw ASCII/LaTeX code leak)
       const anchorMap = { start: 'start', left: 'start', center: 'middle', right: 'end', end: 'end' };
       const anchor = anchorMap[cmd.align || 'left'] || 'start';
       const tx = cmd.align === 'center' ? cmd.x + cmd.w / 2 : (cmd.align === 'right' || cmd.align === 'end') ? cmd.x + cmd.w : cmd.x;
@@ -203,12 +367,59 @@ function renderCommandSvg(cmd, theme, mathAssets, seedSalt) {
 
     case 'image': {
       const safeSrc = assertSafeImageSrc(cmd.src, 'image.src');
-      return `<image x="${round2(cmd.x)}" y="${round2(cmd.y)}" width="${round2(cmd.w)}" height="${round2(cmd.h)}" href="${escXml(safeSrc)}" preserveAspectRatio="xMidYMid meet"/>`;
+      const clipAttr = cmd.rx ? ` clip-path="${defs.registerClipRect(cmd.x, cmd.y, cmd.w, cmd.h, cmd.rx)}"` : '';
+      const preserve = cmd.preserveAspectRatio || 'xMidYMid meet';
+      return `<image x="${round2(cmd.x)}" y="${round2(cmd.y)}" width="${round2(cmd.w)}" height="${round2(cmd.h)}" href="${escXml(safeSrc)}" preserveAspectRatio="${escXml(preserve)}"${clipAttr}${opacityAttr}/>`;
+    }
+
+    case 'procedural-image': {
+      const asset = proceduralAssets?.[cmd.id];
+      if (asset && asset.ok && asset.dataUri) {
+        const clipAttr = cmd.rx ? ` clip-path="${defs.registerClipRect(cmd.x, cmd.y, cmd.w, cmd.h, cmd.rx)}"` : '';
+        return `<image x="${round2(cmd.x)}" y="${round2(cmd.y)}" width="${round2(cmd.w)}" height="${round2(cmd.h)}" href="${escXml(asset.dataUri)}" preserveAspectRatio="none"${clipAttr}${opacityAttr}/>`;
+      }
+      // Graceful pure-vector fallback when Python/PIL is absent
+      return (cmd.fallbackCommands || [])
+        .map((fc, idx) => renderCommandSvg(fc, theme, mathAssets, proceduralAssets, defs, `${seedSalt}-fb${idx}`))
+        .filter(Boolean)
+        .join('\n');
     }
 
     default:
       return '';
   }
+}
+
+function trimPathCmdsEndpoints(pathCmds, shrinkStart, shrinkEnd) {
+  const cmds = pathCmds.map((c) => ({ ...c }));
+  if (cmds.length < 2) return cmds;
+
+  if (shrinkEnd > 0) {
+    const last = cmds[cmds.length - 1];
+    const prev = cmds[cmds.length - 2];
+    const refX = last.op === 'C' ? last.x2 : last.op === 'Q' ? last.cx : prev.x;
+    const refY = last.op === 'C' ? last.y2 : last.op === 'Q' ? last.cy : prev.y;
+    const dx = last.x - refX;
+    const dy = last.y - refY;
+    const len = Math.hypot(dx, dy) || 1;
+    const s = Math.min(shrinkEnd, len * 0.45);
+    last.x = round2(last.x - (dx / len) * s);
+    last.y = round2(last.y - (dy / len) * s);
+  }
+
+  if (shrinkStart > 0) {
+    const first = cmds[0];
+    const second = cmds[1];
+    const refX = second.op === 'C' ? second.x1 : second.op === 'Q' ? second.cx : second.x;
+    const refY = second.op === 'C' ? second.y1 : second.op === 'Q' ? second.cy : second.y;
+    const dx = refX - first.x;
+    const dy = refY - first.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const s = Math.min(shrinkStart, len * 0.45);
+    first.x = round2(first.x + (dx / len) * s);
+    first.y = round2(first.y + (dy / len) * s);
+  }
+  return cmds;
 }
 
 function renderEdgeSvg(edge, theme) {
@@ -218,52 +429,85 @@ function renderEdgeSvg(edge, theme) {
   const dashAttr = edge.dash ? ` stroke-dasharray="${escXml(edge.dash)}"` : '';
   const lines = [];
 
-  // Shorten last segment slightly so line cap does not poke past arrow tip
-  const adjusted = pts.map((p) => [p[0], p[1]]);
-  const lastIdx = adjusted.length - 1;
+  // Determine exact arrow tangent endpoints before shortening
   let endArrowPoly = null;
   let startArrowPoly = null;
 
-  if (edge.arrowEnd) {
-    const pPrev = adjusted[lastIdx - 1];
-    const pTip = adjusted[lastIdx];
-    endArrowPoly = arrowHeadPolygon(pTip[0], pTip[1], pPrev[0], pPrev[1], 7.4, 3.1);
-    const len = Math.hypot(pTip[0] - pPrev[0], pTip[1] - pPrev[1]) || 1;
-    const shrink = Math.min(5.5, len * 0.35);
-    adjusted[lastIdx] = [
-      round2(pTip[0] - ((pTip[0] - pPrev[0]) / len) * shrink),
-      round2(pTip[1] - ((pTip[1] - pPrev[1]) / len) * shrink),
-    ];
-  }
-  if (edge.arrowStart) {
-    const pStart = adjusted[0];
-    const pNext = adjusted[1];
-    startArrowPoly = arrowHeadPolygon(pStart[0], pStart[1], pNext[0], pNext[1], 7.4, 3.1);
-    const len = Math.hypot(pNext[0] - pStart[0], pNext[1] - pStart[1]) || 1;
-    const shrink = Math.min(5.5, len * 0.35);
-    adjusted[0] = [
-      round2(pStart[0] + ((pNext[0] - pStart[0]) / len) * shrink),
-      round2(pStart[1] + ((pNext[1] - pStart[1]) / len) * shrink),
-    ];
-  }
+  if (edge.pathCmds && edge.pathCmds.length >= 2 && roughness === 0) {
+    const last = edge.pathCmds[edge.pathCmds.length - 1];
+    const prev = edge.pathCmds[edge.pathCmds.length - 2];
+    const first = edge.pathCmds[0];
+    const second = edge.pathCmds[1];
 
-  if (roughness > 0) {
-    const wobbled = [];
-    for (let i = 0; i < adjusted.length - 1; i += 1) {
-      const seg = wobbleLinePoints(
-        adjusted[i][0],
-        adjusted[i][1],
-        adjusted[i + 1][0],
-        adjusted[i + 1][1],
-        hashString(`${edge.id}-${i}`),
-        roughness * 0.85,
-      );
-      wobbled.push(...(i === 0 ? seg : seg.slice(1)));
+    if (edge.arrowEnd) {
+      const refX = last.op === 'C' ? last.x2 : last.op === 'Q' ? last.cx : prev.x;
+      const refY = last.op === 'C' ? last.y2 : last.op === 'Q' ? last.cy : prev.y;
+      endArrowPoly = arrowHeadPolygon(last.x, last.y, refX, refY, 5.8, 2.25);
     }
-    lines.push(`<path d="${pointsToSvgPath(wobbled)}" fill="none" stroke="${escXml(edge.stroke)}" stroke-width="${round2(edge.strokeWidth)}"${dashAttr} stroke-linecap="round" stroke-linejoin="round"/>`);
+    if (edge.arrowStart) {
+      const refX = second.op === 'C' ? second.x1 : second.op === 'Q' ? second.cx : second.x;
+      const refY = second.op === 'C' ? second.y1 : second.op === 'Q' ? second.cy : second.y;
+      startArrowPoly = arrowHeadPolygon(first.x, first.y, refX, refY, 5.8, 2.25);
+    }
+
+    const trimmed = trimPathCmdsEndpoints(edge.pathCmds, edge.arrowStart ? 4.2 : 0, edge.arrowEnd ? 4.2 : 0);
+    const d = pathCmdsToSvgD(trimmed);
+    if (edge.haloGap) {
+      lines.push(`<path d="${d}" fill="none" stroke="${escXml(theme.canvas)}" stroke-width="${round2(edge.strokeWidth + 3.2)}" stroke-linecap="round" stroke-linejoin="round"/>`);
+    }
+    lines.push(`<path d="${d}" fill="none" stroke="${escXml(edge.stroke)}" stroke-width="${round2(edge.strokeWidth)}"${dashAttr} stroke-linecap="round" stroke-linejoin="round"/>`);
   } else {
-    const ptStr = adjusted.map(([px, py]) => `${round2(px)},${round2(py)}`).join(' ');
-    lines.push(`<polyline points="${ptStr}" fill="none" stroke="${escXml(edge.stroke)}" stroke-width="${round2(edge.strokeWidth)}"${dashAttr} stroke-linecap="round" stroke-linejoin="round"/>`);
+    const adjusted = pts.map((p) => [p[0], p[1]]);
+    const lastIdx = adjusted.length - 1;
+
+    if (edge.arrowEnd) {
+      const pPrev = adjusted[lastIdx - 1];
+      const pTip = adjusted[lastIdx];
+      endArrowPoly = arrowHeadPolygon(pTip[0], pTip[1], pPrev[0], pPrev[1], 5.8, 2.25);
+      const len = Math.hypot(pTip[0] - pPrev[0], pTip[1] - pPrev[1]) || 1;
+      const shrink = Math.min(4.2, len * 0.35);
+      adjusted[lastIdx] = [
+        round2(pTip[0] - ((pTip[0] - pPrev[0]) / len) * shrink),
+        round2(pTip[1] - ((pTip[1] - pPrev[1]) / len) * shrink),
+      ];
+    }
+    if (edge.arrowStart) {
+      const pStart = adjusted[0];
+      const pNext = adjusted[1];
+      startArrowPoly = arrowHeadPolygon(pStart[0], pStart[1], pNext[0], pNext[1], 5.8, 2.25);
+      const len = Math.hypot(pNext[0] - pStart[0], pNext[1] - pStart[1]) || 1;
+      const shrink = Math.min(4.2, len * 0.35);
+      adjusted[0] = [
+        round2(pStart[0] + ((pNext[0] - pStart[0]) / len) * shrink),
+        round2(pStart[1] + ((pNext[1] - pStart[1]) / len) * shrink),
+      ];
+    }
+
+    if (roughness > 0) {
+      const wobbled = [];
+      for (let i = 0; i < adjusted.length - 1; i += 1) {
+        const seg = wobbleLinePoints(
+          adjusted[i][0],
+          adjusted[i][1],
+          adjusted[i + 1][0],
+          adjusted[i + 1][1],
+          hashString(`${edge.id}-${i}`),
+          roughness * 0.85,
+        );
+        wobbled.push(...(i === 0 ? seg : seg.slice(1)));
+      }
+      const d = pointsToSvgPath(wobbled);
+      if (edge.haloGap) {
+        lines.push(`<path d="${d}" fill="none" stroke="${escXml(theme.canvas)}" stroke-width="${round2(edge.strokeWidth + 3.2)}" stroke-linecap="round" stroke-linejoin="round"/>`);
+      }
+      lines.push(`<path d="${d}" fill="none" stroke="${escXml(edge.stroke)}" stroke-width="${round2(edge.strokeWidth)}"${dashAttr} stroke-linecap="round" stroke-linejoin="round"/>`);
+    } else {
+      const ptStr = adjusted.map(([px, py]) => `${round2(px)},${round2(py)}`).join(' ');
+      if (edge.haloGap) {
+        lines.push(`<polyline points="${ptStr}" fill="none" stroke="${escXml(theme.canvas)}" stroke-width="${round2(edge.strokeWidth + 3.2)}" stroke-linecap="round" stroke-linejoin="round"/>`);
+      }
+      lines.push(`<polyline points="${ptStr}" fill="none" stroke="${escXml(edge.stroke)}" stroke-width="${round2(edge.strokeWidth)}"${dashAttr} stroke-linecap="round" stroke-linejoin="round"/>`);
+    }
   }
 
   if (endArrowPoly) {
@@ -275,24 +519,39 @@ function renderEdgeSvg(edge, theme) {
     lines.push(`<polygon points="${ptStr}" fill="${escXml(edge.stroke)}" stroke="none"/>`);
   }
   if (edge.label && edge.labelPos) {
-    lines.push(`<text x="${round2(edge.labelPos.x)}" y="${round2(edge.labelPos.y)}" font-family="${escXml(theme.style.fontFamily)}" font-size="8.2" text-anchor="middle" fill="${escXml(theme.mutedInk)}">${escXml(edge.label)}</text>`);
+    const pill = edge.labelPill;
+    if (pill) {
+      lines.push(
+        `<rect x="${pill.x}" y="${pill.y}" width="${pill.w}" height="${pill.h}" rx="${pill.rx}" ry="${pill.rx}" fill="${escXml(pill.fill)}" stroke="${escXml(pill.stroke)}" stroke-width="${pill.strokeWidth}" opacity="${pill.opacity}"/>`,
+      );
+      lines.push(
+        `<text x="${round2(edge.labelPos.x)}" y="${round2(edge.labelPos.y)}" font-family="${escXml(theme.style.fontFamily)}" font-size="${round2(pill.fontSize)}" font-style="italic" text-anchor="middle" fill="${escXml(pill.textColor)}">${escXml(edge.label)}</text>`,
+      );
+    } else {
+      lines.push(`<text x="${round2(edge.labelPos.x)}" y="${round2(edge.labelPos.y)}" font-family="${escXml(theme.style.fontFamily)}" font-size="8.8" font-style="italic" text-anchor="middle" fill="${escXml(theme.mutedInk)}">${escXml(edge.label)}</text>`);
+    }
   }
 
   return `<g id="edge-${escXml(edge.id)}" data-from="${escXml(edge.from || '')}" data-to="${escXml(edge.to || '')}">\n    ${lines.join('\n    ')}\n  </g>`;
 }
 
 /**
- * Export Scene IR to clean, editable, publication-ready SVG string.
+ * Export Scene IR to clean, editable, publication-ready SVG string (v2).
+ * Pass { forPdf: true } to emit zero SVG <filter> elements (pure vector elevation shadows),
+ * guaranteeing Chromium --print-to-pdf preserves 100% vector text & paths.
  */
 export function exportSvg(scene, options = {}) {
   const mathAssets = hydrateMathAssets(scene, options);
+  const proceduralAssets = hydrateProceduralAssets(scene, options);
   const { width, height } = scene.canvas;
   const theme = scene.theme;
+  const defs = createDefsCollector(Boolean(options.forPdf));
 
   const panelGroups = scene.panels
     .map((p, pi) => {
       const body = p.commands
-        .map((c, ci) => renderCommandSvg(c, theme, mathAssets, `panel-${pi}-${ci}`))
+        .map((c, ci) => renderCommandSvg(c, theme, mathAssets, proceduralAssets, defs, `panel-${pi}-${ci}`))
+        .filter(Boolean)
         .join('\n    ');
       return `  <g id="panel-${escXml(p.id)}">\n    ${body}\n  </g>`;
     })
@@ -301,7 +560,8 @@ export function exportSvg(scene, options = {}) {
   const nodeGroups = scene.nodes
     .map((n, ni) => {
       const body = n.commands
-        .map((c, ci) => renderCommandSvg(c, theme, mathAssets, `node-${ni}-${ci}`))
+        .map((c, ci) => renderCommandSvg(c, theme, mathAssets, proceduralAssets, defs, `node-${ni}-${ci}`))
+        .filter(Boolean)
         .join('\n    ');
       return `  <g id="node-${escXml(n.id)}" data-kind="${escXml(n.kind)}" data-role="${escXml(n.role)}">\n    ${body}\n  </g>`;
     })
@@ -310,20 +570,25 @@ export function exportSvg(scene, options = {}) {
   const edgeGroups = scene.edges.map((e) => `  ${renderEdgeSvg(e, theme)}`).join('\n');
 
   const footerSvg = scene.footerCommands
-    .map((c, i) => `    ${renderCommandSvg(c, theme, mathAssets, `footer-${i}`)}`)
+    .map((c, i) => `    ${renderCommandSvg(c, theme, mathAssets, proceduralAssets, defs, `footer-${i}`)}`)
+    .filter(Boolean)
     .join('\n');
   const legendSvg = scene.legendCommands
-    .map((c, i) => `    ${renderCommandSvg(c, theme, mathAssets, `legend-${i}`)}`)
+    .map((c, i) => `    ${renderCommandSvg(c, theme, mathAssets, proceduralAssets, defs, `legend-${i}`)}`)
+    .filter(Boolean)
     .join('\n');
   const annSvg = scene.annotationCommands
-    .map((c, i) => `    ${renderCommandSvg(c, theme, mathAssets, `ann-${i}`)}`)
+    .map((c, i) => `    ${renderCommandSvg(c, theme, mathAssets, proceduralAssets, defs, `ann-${i}`)}`)
+    .filter(Boolean)
     .join('\n');
+
+  const defsXml = defs.buildDefsXml();
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${round2(width)}pt" height="${round2(height)}pt" viewBox="0 0 ${round2(width)} ${round2(height)}" role="img" aria-label="${escXml(scene.spec.title)}">
   <title>${escXml(scene.spec.title)}</title>
   <desc>${escXml(scene.spec.thesis || scene.spec.title)}</desc>
-  <rect id="canvas-bg" x="0" y="0" width="${round2(width)}" height="${round2(height)}" fill="${escXml(theme.canvas)}"/>
+${defsXml}  <rect id="canvas-bg" x="0" y="0" width="${round2(width)}" height="${round2(height)}" fill="${escXml(theme.canvas)}"/>
   <g id="layer-panels">
 ${panelGroups}
   </g>

@@ -1,5 +1,5 @@
 import { buildZipBuffer } from './zip.mjs';
-import { hydrateMathAssets } from './svg.mjs';
+import { hydrateMathAssets, hydrateProceduralAssets } from './svg.mjs';
 import { assertSafeImageSrc, clamp, escXml, normalizeHex } from '../core/util.mjs';
 
 const EMU_PER_PT = 12700;
@@ -8,7 +8,7 @@ function ptToEmu(pt) {
   return Math.round(Number(pt) * EMU_PER_PT);
 }
 
-function hex6(color, fallback = '1A2433') {
+function hex6(color, fallback = '1C2A33') {
   if (!color || color === 'none') return null;
   return normalizeHex(color, `#${fallback}`).slice(1);
 }
@@ -21,13 +21,35 @@ function solidFillXml(color, opacity = 1) {
   return `<a:solidFill><a:srgbClr val="${h}">${alphaXml}</a:srgbClr></a:solidFill>`;
 }
 
+function fillXml(color, gradFill, opacity = 1) {
+  if (gradFill && gradFill.from && gradFill.to) {
+    const h1 = hex6(gradFill.from);
+    const h2 = hex6(gradFill.to);
+    if (h1 && h2) {
+      const ang = gradFill.dir === 'h' ? 0 : gradFill.dir === 'diag' ? 2700000 : 5400000;
+      const op = clamp(opacity === undefined ? 1 : opacity, 0, 1, 1);
+      const alphaXml = op < 1 ? `<a:alpha val="${Math.round(op * 100000)}"/>` : '';
+      return `<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="${h1}">${alphaXml}</a:srgbClr></a:gs><a:gs pos="100000"><a:srgbClr val="${h2}">${alphaXml}</a:srgbClr></a:gs></a:gsLst><a:lin ang="${ang}" scaled="1"/></a:gradFill>`;
+    }
+  }
+  return solidFillXml(color, opacity);
+}
+
+function shadowEffectXml(shadow) {
+  if (!shadow) return '';
+  if (shadow === 'md') {
+    return '<a:effectLst><a:outerShdw blurRad="63500" dist="25400" dir="5400000" algn="ctr" rotWithShape="0"><a:srgbClr val="0F172A"><a:alpha val="9000"/></a:srgbClr></a:outerShdw></a:effectLst>';
+  }
+  return '<a:effectLst><a:outerShdw blurRad="38100" dist="15875" dir="5400000" algn="ctr" rotWithShape="0"><a:srgbClr val="0F172A"><a:alpha val="7000"/></a:srgbClr></a:outerShdw></a:effectLst>';
+}
+
 function lineXml(stroke, strokeWidth = 1.0, dash = null, options = {}) {
   const h = hex6(stroke);
   if (!h) return '<a:ln><a:noFill/></a:ln>';
   const wEmu = Math.max(3175, Math.round(Number(strokeWidth || 1) * EMU_PER_PT));
   const dashTag = dash ? '<a:prstDash val="dash"/>' : '';
-  const headEnd = options.arrowStart ? '<a:headEnd type="triangle" w="med" len="med"/>' : '';
-  const tailEnd = options.arrowEnd ? '<a:tailEnd type="triangle" w="med" len="med"/>' : '';
+  const headEnd = options.arrowStart ? '<a:headEnd type="stealth" w="med" len="med"/>' : '';
+  const tailEnd = options.arrowEnd ? '<a:tailEnd type="stealth" w="med" len="med"/>' : '';
   return `<a:ln w="${wEmu}" cap="rnd">${solidFillXml(stroke, options.opacity)}${dashTag}<a:round/>${headEnd}${tailEnd}</a:ln>`;
 }
 
@@ -37,11 +59,17 @@ function alignMap(align) {
   return 'l';
 }
 
-function makePresetShape(id, name, prst, x, y, w, h, fill, stroke, strokeWidth, dash, opacity, avXml = '') {
+function makePresetShape(id, name, prst, x, y, w, h, opts = {}) {
   const xEmu = ptToEmu(x);
   const yEmu = ptToEmu(y);
   const wEmu = Math.max(1270, ptToEmu(w));
   const hEmu = Math.max(1270, ptToEmu(h));
+  let avXml = '';
+  if (prst === 'roundRect' && Number(opts.rx || 0) > 0) {
+    // OOXML uses fmla="val N" (0..50000 of min(w, h)) — verified zero-dialog in PowerPoint 2024
+    const adj = Math.round(clamp((Number(opts.rx) / Math.max(1, Math.min(w, h))) * 100000, 0, 50000, 12000));
+    avXml = `<a:gd name="adj" fmla="val ${adj}"/>`;
+  }
   return `<p:sp>
   <p:nvSpPr>
     <p:cNvPr id="${id}" name="${escXml(name)}"/>
@@ -51,13 +79,14 @@ function makePresetShape(id, name, prst, x, y, w, h, fill, stroke, strokeWidth, 
   <p:spPr>
     <a:xfrm><a:off x="${xEmu}" y="${yEmu}"/><a:ext cx="${wEmu}" cy="${hEmu}"/></a:xfrm>
     <a:prstGeom prst="${prst}"><a:avLst>${avXml}</a:avLst></a:prstGeom>
-    ${solidFillXml(fill, opacity)}
-    ${lineXml(stroke, strokeWidth, dash, { opacity })}
+    ${fillXml(opts.fill, opts.gradFill, opts.opacity)}
+    ${lineXml(opts.stroke, opts.strokeWidth, opts.dash, { opacity: opts.opacity })}
+    ${shadowEffectXml(opts.shadow)}
   </p:spPr>
 </p:sp>`;
 }
 
-function makeCustomPathShape(id, name, points, closed, fill, stroke, strokeWidth, dash, opacity, lineOpts = {}) {
+function makeCustomPathShape(id, name, points, closed, opts = {}, lineOpts = {}) {
   if (!points || points.length < 2) return '';
   let minX = Infinity;
   let minY = Infinity;
@@ -85,6 +114,7 @@ function makeCustomPathShape(id, name, points, closed, fill, stroke, strokeWidth
     })
     .join('');
 
+  const hasFill = closed && ((opts.fill && opts.fill !== 'none') || Boolean(opts.gradFill));
   return `<p:sp>
   <p:nvSpPr>
     <p:cNvPr id="${id}" name="${escXml(name)}"/>
@@ -100,13 +130,88 @@ function makeCustomPathShape(id, name, points, closed, fill, stroke, strokeWidth
       <a:cxnLst/>
       <a:rect l="0" t="0" r="${pathW}" b="${pathH}"/>
       <a:pathLst>
-        <a:path w="${pathW}" h="${pathH}" fill="${closed && fill && fill !== 'none' ? 'norm' : 'none'}">
+        <a:path w="${pathW}" h="${pathH}" fill="${hasFill ? 'norm' : 'none'}">
           ${pathCmds}${closed ? '<a:close/>' : ''}
         </a:path>
       </a:pathLst>
     </a:custGeom>
-    ${closed ? solidFillXml(fill, opacity) : '<a:noFill/>'}
-    ${lineXml(stroke, strokeWidth, dash, { ...lineOpts, opacity })}
+    ${hasFill ? fillXml(opts.fill, opts.gradFill, opts.opacity) : '<a:noFill/>'}
+    ${lineXml(opts.stroke, opts.strokeWidth, opts.dash, { ...lineOpts, opacity: opts.opacity })}
+    ${shadowEffectXml(opts.shadow)}
+  </p:spPr>
+</p:sp>`;
+}
+
+/**
+ * Native DrawingML Bezier path shape supporting M/L/Q/C/Z commands.
+ */
+function makeBezierPathShape(id, name, cmds, opts = {}, lineOpts = {}) {
+  if (!Array.isArray(cmds) || cmds.length < 2) return '';
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const track = (x, y) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  };
+  let closed = false;
+  for (const c of cmds) {
+    if (c.op === 'M' || c.op === 'L') track(c.x, c.y);
+    else if (c.op === 'Q') { track(c.cx, c.cy); track(c.x, c.y); }
+    else if (c.op === 'C') { track(c.x1, c.y1); track(c.x2, c.y2); track(c.x, c.y); }
+    else if (c.op === 'Z') closed = true;
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return '';
+
+  const spanX = Math.max(1, maxX - minX);
+  const spanY = Math.max(1, maxY - minY);
+  const scale = 1000;
+  const pathW = Math.max(100, Math.round(spanX * scale));
+  const pathH = Math.max(100, Math.round(spanY * scale));
+  const lx = (x) => (Number.isFinite(x) ? Math.round((x - minX) * scale) : 0);
+  const ly = (y) => (Number.isFinite(y) ? Math.round((y - minY) * scale) : 0);
+
+  const xmlCmds = cmds
+    .map((c) => {
+      if (c.op === 'M' && Number.isFinite(c.x) && Number.isFinite(c.y)) return `<a:moveTo><a:pt x="${lx(c.x)}" y="${ly(c.y)}"/></a:moveTo>`;
+      if (c.op === 'L' && Number.isFinite(c.x) && Number.isFinite(c.y)) return `<a:lnTo><a:pt x="${lx(c.x)}" y="${ly(c.y)}"/></a:lnTo>`;
+      if (c.op === 'Q' && [c.cx, c.cy, c.x, c.y].every(Number.isFinite)) return `<a:quadBezTo><a:pt x="${lx(c.cx)}" y="${ly(c.cy)}"/><a:pt x="${lx(c.x)}" y="${ly(c.y)}"/></a:quadBezTo>`;
+      if (c.op === 'C' && [c.x1, c.y1, c.x2, c.y2, c.x, c.y].every(Number.isFinite)) return `<a:cubicBezTo><a:pt x="${lx(c.x1)}" y="${ly(c.y1)}"/><a:pt x="${lx(c.x2)}" y="${ly(c.y2)}"/><a:pt x="${lx(c.x)}" y="${ly(c.y)}"/></a:cubicBezTo>`;
+      if (c.op === 'Z') return '<a:close/>';
+      return '';
+    })
+    .filter(Boolean)
+    .join('');
+  if (!xmlCmds) return '';
+
+  const hasFill = closed && ((opts.fill && opts.fill !== 'none') || Boolean(opts.gradFill));
+  return `<p:sp>
+  <p:nvSpPr>
+    <p:cNvPr id="${id}" name="${escXml(name)}"/>
+    <p:cNvSpPr/>
+    <p:nvPr/>
+  </p:nvSpPr>
+  <p:spPr>
+    <a:xfrm><a:off x="${ptToEmu(minX)}" y="${ptToEmu(minY)}"/><a:ext cx="${Math.max(1270, ptToEmu(spanX))}" cy="${Math.max(1270, ptToEmu(spanY))}"/></a:xfrm>
+    <a:custGeom>
+      <a:avLst/>
+      <a:gdLst/>
+      <a:ahLst/>
+      <a:cxnLst/>
+      <a:rect l="0" t="0" r="${pathW}" b="${pathH}"/>
+      <a:pathLst>
+        <a:path w="${pathW}" h="${pathH}" fill="${hasFill ? 'norm' : 'none'}">
+          ${xmlCmds}
+        </a:path>
+      </a:pathLst>
+    </a:custGeom>
+    ${hasFill ? fillXml(opts.fill, opts.gradFill, opts.opacity) : '<a:noFill/>'}
+    ${lineXml(opts.stroke, opts.strokeWidth, opts.dash, { ...lineOpts, opacity: opts.opacity })}
+    ${shadowEffectXml(opts.shadow)}
   </p:spPr>
 </p:sp>`;
 }
@@ -118,8 +223,8 @@ function makeTextBox(id, name, x, y, w, h, runs, opts = {}) {
   const hEmu = Math.max(12700, ptToEmu(h));
   const algn = alignMap(opts.align || 'start');
   const defaultSz = Math.round((opts.fontSize || 9.5) * 100);
-  const defaultColor = hex6(opts.fill || '#1A2433');
-  const fontFace = opts.serif ? 'Georgia' : 'Arial';
+  const defaultColor = hex6(opts.fill || '#111827');
+  const fontFace = opts.sans ? 'Arial' : 'Times New Roman';
 
   const runXml = runs
     .map((r) => {
@@ -178,11 +283,11 @@ function makeSvgPicture(id, name, x, y, w, h, rIdPng, rIdSvg) {
 </p:pic>`;
 }
 
-function makeRasterPicture(id, name, x, y, w, h, rIdImg) {
+function makeRasterPicture(id, name, x, y, w, h, rIdImg, keepAspect = true) {
   return `<p:pic>
   <p:nvPicPr>
     <p:cNvPr id="${id}" name="${escXml(name)}"/>
-    <p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>
+    <p:cNvPicPr>${keepAspect ? '<a:picLocks noChangeAspect="1"/>' : ''}</p:cNvPicPr>
     <p:nvPr/>
   </p:nvPicPr>
   <p:blipFill>
@@ -197,10 +302,11 @@ function makeRasterPicture(id, name, x, y, w, h, rIdImg) {
 }
 
 /**
- * Export Scene IR to a zero-dependency, PowerPoint-verified, natively editable .pptx Buffer.
+ * Export Scene IR to a zero-dependency, PowerPoint-2024-verified, natively editable .pptx Buffer (v2).
  */
 export function exportPptxBuffer(scene, options = {}) {
   const mathAssets = hydrateMathAssets(scene, { ...options, includePng: true });
+  const proceduralAssets = hydrateProceduralAssets(scene, options);
   const { width, height } = scene.canvas;
   const slideW = ptToEmu(width);
   const slideH = ptToEmu(height);
@@ -218,6 +324,23 @@ export function exportPptxBuffer(scene, options = {}) {
   let nextRelNum = 2;
   let mediaCounter = 1;
 
+  function embedDataUriImage(dataUri, x, y, w, h, name, keepAspect = true) {
+    const safeSrc = assertSafeImageSrc(dataUri, `${name}.src`);
+    const m = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\r\n]+)$/i.exec(safeSrc);
+    if (!m) return;
+    const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
+    const idx = mediaCounter++;
+    const imgName = `img${idx}.${ext}`;
+    const rIdImg = `rId${nextRelNum++}`;
+    mediaEntries.push({ name: `ppt/media/${imgName}`, data: Buffer.from(m[2], 'base64') });
+    slideRels.push({
+      id: rIdImg,
+      type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
+      target: `../media/${imgName}`,
+    });
+    shapesXml.push(makeRasterPicture(nextShapeId++, name, x, y, w, h, rIdImg, keepAspect));
+  }
+
   function emitCommand(cmd, labelPrefix) {
     switch (cmd.type) {
       case 'rect': {
@@ -231,11 +354,16 @@ export function exportPptxBuffer(scene, options = {}) {
             cmd.y,
             cmd.w,
             cmd.h,
-            cmd.fill,
-            cmd.stroke,
-            cmd.strokeWidth,
-            cmd.dash,
-            cmd.opacity,
+            {
+              rx: cmd.rx,
+              fill: cmd.fill,
+              gradFill: cmd.gradFill,
+              stroke: cmd.stroke,
+              strokeWidth: cmd.strokeWidth,
+              dash: cmd.dash,
+              opacity: cmd.opacity,
+              shadow: scene.theme.style.useElevation !== false ? cmd.shadow : null,
+            },
           ),
         );
         break;
@@ -250,11 +378,15 @@ export function exportPptxBuffer(scene, options = {}) {
             cmd.cy - cmd.ry,
             cmd.rx * 2,
             cmd.ry * 2,
-            cmd.fill,
-            cmd.stroke,
-            cmd.strokeWidth,
-            cmd.dash,
-            cmd.opacity,
+            {
+              fill: cmd.fill,
+              gradFill: cmd.gradFill,
+              stroke: cmd.stroke,
+              strokeWidth: cmd.strokeWidth,
+              dash: cmd.dash,
+              opacity: cmd.opacity,
+              shadow: scene.theme.style.useElevation !== false ? cmd.shadow : null,
+            },
           ),
         );
         break;
@@ -266,11 +398,15 @@ export function exportPptxBuffer(scene, options = {}) {
             `${labelPrefix}-poly`,
             cmd.points,
             true,
-            cmd.fill,
-            cmd.stroke,
-            cmd.strokeWidth,
-            cmd.dash,
-            cmd.opacity,
+            {
+              fill: cmd.fill,
+              gradFill: cmd.gradFill,
+              stroke: cmd.stroke,
+              strokeWidth: cmd.strokeWidth,
+              dash: cmd.dash,
+              opacity: cmd.opacity,
+              shadow: scene.theme.style.useElevation !== false ? cmd.shadow : null,
+            },
           ),
         );
         break;
@@ -282,11 +418,32 @@ export function exportPptxBuffer(scene, options = {}) {
             `${labelPrefix}-polyline`,
             cmd.points,
             false,
-            'none',
-            cmd.stroke,
-            cmd.strokeWidth,
-            cmd.dash,
-            cmd.opacity,
+            {
+              fill: 'none',
+              stroke: cmd.stroke,
+              strokeWidth: cmd.strokeWidth,
+              dash: cmd.dash,
+              opacity: cmd.opacity,
+            },
+          ),
+        );
+        break;
+      }
+      case 'path': {
+        shapesXml.push(
+          makeBezierPathShape(
+            nextShapeId++,
+            `${labelPrefix}-path`,
+            cmd.cmds,
+            {
+              fill: cmd.fill,
+              gradFill: cmd.gradFill,
+              stroke: cmd.stroke,
+              strokeWidth: cmd.strokeWidth,
+              dash: cmd.dash,
+              opacity: cmd.opacity,
+              shadow: scene.theme.style.useElevation !== false ? cmd.shadow : null,
+            },
           ),
         );
         break;
@@ -298,11 +455,13 @@ export function exportPptxBuffer(scene, options = {}) {
             `${labelPrefix}-line`,
             [[cmd.x1, cmd.y1], [cmd.x2, cmd.y2]],
             false,
-            'none',
-            cmd.stroke,
-            cmd.strokeWidth,
-            cmd.dash,
-            cmd.opacity,
+            {
+              fill: 'none',
+              stroke: cmd.stroke,
+              strokeWidth: cmd.strokeWidth,
+              dash: cmd.dash,
+              opacity: cmd.opacity,
+            },
             { arrowStart: Boolean(cmd.arrowStart), arrowEnd: Boolean(cmd.arrowEnd) },
           ),
         );
@@ -310,12 +469,27 @@ export function exportPptxBuffer(scene, options = {}) {
       }
       case 'text': {
         const fs = Number(cmd.fontSize ?? 9.5);
-        const estW = Math.max(28, String(cmd.text || '').length * fs * 0.65 + 10);
+        const validRuns = Array.isArray(cmd.runs) ? cmd.runs.filter((r) => r && typeof r === 'object') : [];
+        const runs = validRuns.length > 0
+          ? validRuns.map((r) => ({
+            text: String(r.text ?? ''),
+            bold: r.bold !== undefined ? Boolean(r.bold) : cmd.fontWeight === 'bold',
+            italic: r.italic !== undefined ? Boolean(r.italic) : cmd.fontStyle === 'italic',
+            sub: Boolean(r.sub),
+            sup: Boolean(r.sup),
+          }))
+          : [{ text: String(cmd.text || ''), bold: cmd.fontWeight === 'bold', italic: cmd.fontStyle === 'italic' }];
+        const measuredText = runs.map((r) => r.text).join('');
+        const estW = Math.max(28, measuredText.length * fs * 0.65 + 12);
         const boxH = Math.max(13, fs * 1.38);
         let tx = cmd.x;
         if (cmd.align === 'center' || cmd.align === 'middle') tx = cmd.x - estW / 2;
         else if (cmd.align === 'end' || cmd.align === 'right') tx = cmd.x - estW;
         const ty = cmd.y - fs * 0.95;
+        const cmdFam = String(cmd.fontFamily || '');
+        const forceSerif = /Times|STIX|Georgia|Serif/i.test(cmdFam);
+        const forceSans = /Helvetica|Arial|Segoe|sans-serif/i.test(cmdFam);
+        const useSans = forceSans ? true : (forceSerif ? false : Boolean(scene.theme.style.preferSans));
         shapesXml.push(
           makeTextBox(
             nextShapeId++,
@@ -324,8 +498,8 @@ export function exportPptxBuffer(scene, options = {}) {
             ty,
             estW,
             boxH,
-            [{ text: String(cmd.text || ''), bold: cmd.fontWeight === 'bold', italic: cmd.fontStyle === 'italic' }],
-            { fontSize: fs, align: cmd.align, fill: cmd.fill || scene.theme.ink },
+            runs,
+            { fontSize: fs, align: cmd.align, fill: cmd.fill || scene.theme.ink, sans: useSans },
           ),
         );
         break;
@@ -334,7 +508,7 @@ export function exportPptxBuffer(scene, options = {}) {
         const asset = mathAssets?.[cmd.id];
         if (asset && asset.ok && asset.standaloneSvg && asset.pngBase64) {
           const vb = asset.viewBox || [0, 0, asset.widthPt || 90, asset.heightPt || 16];
-          const scale = Math.min(1.15, cmd.w / Math.max(vb[2], 1), cmd.h / Math.max(vb[3], 1));
+          const scale = Math.min(1.18, cmd.w / Math.max(vb[2], 1), cmd.h / Math.max(vb[3], 1));
           const dispW = vb[2] * scale;
           const dispH = vb[3] * scale;
           let mx = cmd.x;
@@ -379,20 +553,15 @@ export function exportPptxBuffer(scene, options = {}) {
         break;
       }
       case 'image': {
-        const safeSrc = assertSafeImageSrc(cmd.src, 'image.src');
-        const m = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\r\n]+)$/i.exec(safeSrc);
-        if (m) {
-          const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
-          const idx = mediaCounter++;
-          const imgName = `img${idx}.${ext}`;
-          const rIdImg = `rId${nextRelNum++}`;
-          mediaEntries.push({ name: `ppt/media/${imgName}`, data: Buffer.from(m[2], 'base64') });
-          slideRels.push({
-            id: rIdImg,
-            type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
-            target: `../media/${imgName}`,
-          });
-          shapesXml.push(makeRasterPicture(nextShapeId++, `${labelPrefix}-image`, cmd.x, cmd.y, cmd.w, cmd.h, rIdImg));
+        embedDataUriImage(cmd.src, cmd.x, cmd.y, cmd.w, cmd.h, `${labelPrefix}-image`, true);
+        break;
+      }
+      case 'procedural-image': {
+        const asset = proceduralAssets?.[cmd.id];
+        if (asset && asset.ok && asset.dataUri) {
+          embedDataUriImage(asset.dataUri, cmd.x, cmd.y, cmd.w, cmd.h, `${labelPrefix}-proc`, false);
+        } else {
+          for (const fc of cmd.fallbackCommands || []) emitCommand(fc, `${labelPrefix}-fb`);
         }
         break;
       }
@@ -405,30 +574,55 @@ export function exportPptxBuffer(scene, options = {}) {
     for (const c of p.commands) emitCommand(c, `panel-${p.id}`);
   }
   for (const e of scene.edges) {
-    shapesXml.push(
-      makeCustomPathShape(
-        nextShapeId++,
-        `edge-${e.id}`,
-        e.points,
-        false,
-        'none',
-        e.stroke,
-        e.strokeWidth,
-        e.dash,
-        1,
-        { arrowStart: e.arrowStart, arrowEnd: e.arrowEnd },
-      ),
-    );
+    if (e.pathCmds && e.pathCmds.length >= 2) {
+      shapesXml.push(
+        makeBezierPathShape(
+          nextShapeId++,
+          `edge-${e.id}`,
+          e.pathCmds,
+          { fill: 'none', stroke: e.stroke, strokeWidth: e.strokeWidth, dash: e.dash, opacity: 1 },
+          { arrowStart: e.arrowStart, arrowEnd: e.arrowEnd },
+        ),
+      );
+    } else {
+      shapesXml.push(
+        makeCustomPathShape(
+          nextShapeId++,
+          `edge-${e.id}`,
+          e.points,
+          false,
+          { fill: 'none', stroke: e.stroke, strokeWidth: e.strokeWidth, dash: e.dash, opacity: 1 },
+          { arrowStart: e.arrowStart, arrowEnd: e.arrowEnd },
+        ),
+      );
+    }
     if (e.label && e.labelPos) {
+      if (e.labelPill) {
+        emitCommand(
+          {
+            type: 'rect',
+            x: e.labelPill.x,
+            y: e.labelPill.y,
+            w: e.labelPill.w,
+            h: e.labelPill.h,
+            rx: e.labelPill.rx,
+            fill: e.labelPill.fill,
+            stroke: e.labelPill.stroke,
+            strokeWidth: e.labelPill.strokeWidth,
+            opacity: e.labelPill.opacity,
+          },
+          `edge-pill-${e.id}`,
+        );
+      }
       emitCommand(
         {
           type: 'text',
           x: e.labelPos.x,
           y: e.labelPos.y,
           text: e.label,
-          fontSize: 8.8,
+          fontSize: e.labelPill?.fontSize || 8.5,
           align: 'center',
-          fill: scene.theme.mutedInk,
+          fill: e.labelPill?.textColor || scene.theme.mutedInk,
         },
         `edge-lbl-${e.id}`,
       );
@@ -499,8 +693,8 @@ ${slideRels.map((r) => `  <Relationship Id="${r.id}" Type="${r.type}" Target="${
 <cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <dc:title>${escXml(scene.spec.title)}</dc:title>
   <dc:creator>FigForge</dc:creator>
-  <dcterms:created xsi:type="dcterms:W3CDTF">2026-12-25T00:00:00Z</dcterms:created>
-  <dcterms:modified xsi:type="dcterms:W3CDTF">2026-12-25T00:00:00Z</dcterms:modified>
+  <dcterms:created xsi:type="dcterms:W3CDTF">2026-12-26T00:00:00Z</dcterms:created>
+  <dcterms:modified xsi:type="dcterms:W3CDTF">2026-12-26T00:00:00Z</dcterms:modified>
 </cp:coreProperties>`;
 
   const appXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -511,7 +705,6 @@ ${slideRels.map((r) => `  <Relationship Id="${r.id}" Type="${r.type}" Target="${
   <HiddenSlides>0</HiddenSlides>
 </Properties>`;
 
-  // Omit type="custom" on sldSz — desktop PowerPoint requires custom dimensions without type attr
   const presentationXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" saveSubsetFonts="1" autoCompressPictures="0">
   <p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>
@@ -520,7 +713,7 @@ ${slideRels.map((r) => `  <Relationship Id="${r.id}" Type="${r.type}" Target="${
   <p:notesSz cx="${slideH}" cy="${slideW}"/>
   <p:defaultTextStyle>
     <a:defPPr><a:defRPr lang="en-US"/></a:defPPr>
-    <a:lvl1pPr marL="0" algn="l"><a:defRPr sz="1100"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="Arial"/></a:defRPr></a:lvl1pPr>
+    <a:lvl1pPr marL="0" algn="l"><a:defRPr sz="1100"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="Times New Roman"/></a:defRPr></a:lvl1pPr>
   </p:defaultTextStyle>
 </p:presentation>`;
 
@@ -545,8 +738,8 @@ ${slideRels.map((r) => `  <Relationship Id="${r.id}" Type="${r.type}" Target="${
   <p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>
   <p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>
   <p:txStyles>
-    <p:titleStyle><a:lvl1pPr algn="ctr"><a:defRPr sz="2400"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="Arial"/></a:defRPr></a:lvl1pPr></p:titleStyle>
-    <p:bodyStyle><a:lvl1pPr algn="l"><a:defRPr sz="1100"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="Arial"/></a:defRPr></a:lvl1pPr></p:bodyStyle>
+    <p:titleStyle><a:lvl1pPr algn="ctr"><a:defRPr sz="2400"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:lvl1pPr></p:titleStyle>
+    <p:bodyStyle><a:lvl1pPr algn="l"><a:defRPr sz="1100"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:lvl1pPr></p:bodyStyle>
     <p:otherStyle><a:defPPr><a:defRPr lang="en-US"/></a:defPPr></p:otherStyle>
   </p:txStyles>
 </p:sldMaster>`;
@@ -568,20 +761,21 @@ ${slideRels.map((r) => `  <Relationship Id="${r.id}" Type="${r.type}" Target="${
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
 </Relationships>`;
 
+  const r = scene.theme.roles;
   const themeXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="FigForge Theme">
   <a:themeElements>
     <a:clrScheme name="FigForge">
-      <a:dk1><a:srgbClr val="1A2433"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
-      <a:dk2><a:srgbClr val="334155"/></a:dk2><a:lt2><a:srgbClr val="F8FAFC"/></a:lt2>
-      <a:accent1><a:srgbClr val="2B5B84"/></a:accent1><a:accent2><a:srgbClr val="C94A38"/></a:accent2>
-      <a:accent3><a:srgbClr val="C98A2E"/></a:accent3><a:accent4><a:srgbClr val="2E7D5B"/></a:accent4>
-      <a:accent5><a:srgbClr val="64748B"/></a:accent5><a:accent6><a:srgbClr val="94A3B8"/></a:accent6>
-      <a:hlink><a:srgbClr val="2B5B84"/></a:hlink><a:folHlink><a:srgbClr val="526071"/></a:folHlink>
+      <a:dk1><a:srgbClr val="${hex6(scene.theme.ink, '1C2A33')}"/></a:dk1><a:lt1><a:srgbClr val="${hex6(scene.theme.canvas, 'FFFFFF')}"/></a:lt1>
+      <a:dk2><a:srgbClr val="${hex6(scene.theme.mutedInk, '526575')}"/></a:dk2><a:lt2><a:srgbClr val="${hex6(scene.theme.panelBg, 'F4F7FB')}"/></a:lt2>
+      <a:accent1><a:srgbClr val="${hex6(r.primary, '3B74B5')}"/></a:accent1><a:accent2><a:srgbClr val="${hex6(r.secondary, 'D96B43')}"/></a:accent2>
+      <a:accent3><a:srgbClr val="${hex6(r.accent, '4F9A68')}"/></a:accent3><a:accent4><a:srgbClr val="${hex6(r.amber, 'D99B26')}"/></a:accent4>
+      <a:accent5><a:srgbClr val="${hex6(r.violet, '7C6FB5')}"/></a:accent5><a:accent6><a:srgbClr val="${hex6(r.frozen, '94A3B8')}"/></a:accent6>
+      <a:hlink><a:srgbClr val="${hex6(r.primary, '3B74B5')}"/></a:hlink><a:folHlink><a:srgbClr val="${hex6(scene.theme.mutedInk, '526575')}"/></a:folHlink>
     </a:clrScheme>
     <a:fontScheme name="FigForge">
-      <a:majorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>
-      <a:minorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont>
+      <a:majorFont><a:latin typeface="Times New Roman"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>
+      <a:minorFont><a:latin typeface="Times New Roman"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont>
     </a:fontScheme>
     <a:fmtScheme name="FigForge">
       <a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>

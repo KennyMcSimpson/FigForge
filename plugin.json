@@ -8,7 +8,7 @@
     "Run a red-pen De-AI and 3-second squint audit on my existing figure and plan a box-free redesign",
     "Generate editable EEG/EMG decoding or Multi-Agent closed-loop diagrams using FigForge visual primitives"
   ],
-  "version": "0.1.0",
+  "version": "0.5.0",
   "author": "KennyMcSimpson",
   "homepage": "https://github.com/KennyMcSimpson/FigForge",
   "repository": "https://github.com/KennyMcSimpson/FigForge",

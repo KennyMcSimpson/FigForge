@@ -1,61 +1,64 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 280" width="960" height="280" role="img" aria-label="FigForge De-AI Transformation">
-  <rect width="960" height="280" rx="14" fill="#0F172A" stroke="#334155" stroke-width="1.5"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 284" width="960" height="284" role="img" aria-label="FigForge De-AI Transformation">
+  <rect width="960" height="284" rx="16" fill="#0F172A" stroke="#334155" stroke-width="1.3"/>
   <!-- Left: Before (AI Box-itis) -->
-  <rect x="24" y="24" width="380" height="232" rx="10" fill="#1F1218" stroke="#7F1D1D" stroke-width="1.2"/>
-  <rect x="38" y="36" width="124" height="22" rx="4" fill="#DC2626"/>
-  <text x="100" y="51" font-family="Arial, sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#FFFFFF">BEFORE: AI BOX-ITIS</text>
-  <text x="174" y="51" font-family="Arial, sans-serif" font-size="10.5" fill="#FCA5A5">55 boxes · 6 colors · leaked code</text>
-  <g font-family="Arial, sans-serif" font-size="9" text-anchor="middle">
-    <rect x="42" y="74" width="76" height="32" rx="5" fill="#1E3A8A" stroke="#60A5FA"/><text x="80" y="93" fill="#DBEAFE">Block_1</text>
-    <rect x="130" y="74" width="76" height="32" rx="5" fill="#14532D" stroke="#4ADE80"/><text x="168" y="93" fill="#DCFCE7">Block_4</text>
-    <rect x="218" y="74" width="76" height="32" rx="5" fill="#78350F" stroke="#FBBF24"/><text x="256" y="93" fill="#FEF3C7">Block_12</text>
-    <rect x="306" y="74" width="84" height="32" rx="5" fill="#581C87" stroke="#C084FC"/><text x="348" y="93" fill="#F3E8FF">torch.cat()</text>
-    <rect x="42" y="122" width="164" height="50" rx="5" fill="#831843" stroke="#F472B6"/>
-    <text x="124" y="143" fill="#FCE7F3">w_r = exp(a_r) / Sigma_{j}</text>
-    <text x="124" y="159" fill="#FCE7F3">r_perp = r - (r^T g) * g</text>
-    <rect x="218" y="122" width="172" height="50" rx="5" fill="#134E4A" stroke="#2DD4BF"/>
-    <text x="304" y="143" fill="#CCFBF1">Nested Container Box</text>
-    <text x="304" y="159" fill="#CCFBF1">No clear 3s squint spine</text>
-    <rect x="42" y="188" width="348" height="48" rx="5" fill="#450A0A" stroke="#EF4444"/>
-    <text x="216" y="216" font-size="11" font-weight="bold" fill="#FCA5A5">Red-Pen Audit: FAIL (32/100) — BOX_ITIS + CODE_LEAK</text>
+  <rect x="22" y="22" width="382" height="240" rx="12" fill="#1F1218" stroke="#7F1D1D" stroke-width="1.1"/>
+  <rect x="36" y="34" width="128" height="22" rx="11" fill="#DC2626"/>
+  <text x="100" y="49" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="10.5" font-weight="bold" text-anchor="middle" fill="#FFFFFF">BEFORE: AI BOX-ITIS</text>
+  <text x="176" y="49" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="10.2" fill="#FCA5A5">55 boxes · 6 colors · leaked code</text>
+  <g font-family="Segoe UI, Arial, sans-serif" font-size="9" text-anchor="middle">
+    <rect x="40" y="72" width="76" height="32" rx="5" fill="#1E3A8A" stroke="#60A5FA"/><text x="78" y="91" fill="#DBEAFE">Block_1</text>
+    <rect x="128" y="72" width="76" height="32" rx="5" fill="#14532D" stroke="#4ADE80"/><text x="166" y="91" fill="#DCFCE7">Block_4</text>
+    <rect x="216" y="72" width="76" height="32" rx="5" fill="#78350F" stroke="#FBBF24"/><text x="254" y="91" fill="#FEF3C7">Block_12</text>
+    <rect x="304" y="72" width="84" height="32" rx="5" fill="#581C87" stroke="#C084FC"/><text x="346" y="91" fill="#F3E8FF">torch.cat()</text>
+    <rect x="40" y="120" width="164" height="52" rx="5" fill="#831843" stroke="#F472B6"/>
+    <text x="122" y="142" fill="#FCE7F3">w_r = exp(a_r) / Sigma_{j}</text>
+    <text x="122" y="158" fill="#FCE7F3">r_perp = r - (r^T g) * g</text>
+    <rect x="216" y="120" width="172" height="52" rx="5" fill="#134E4A" stroke="#2DD4BF"/>
+    <text x="302" y="142" fill="#CCFBF1">Nested Container Box</text>
+    <text x="302" y="158" fill="#CCFBF1">No clear 3s squint spine</text>
+    <rect x="40" y="188" width="348" height="48" rx="6" fill="#450A0A" stroke="#EF4444"/>
+    <text x="214" y="216" font-size="10.8" font-weight="bold" fill="#FCA5A5">Red-Pen Audit: FAIL (32/100) — BOX_ITIS + CODE_LEAK</text>
   </g>
   <!-- Center Arrow -->
-  <line x1="420" y1="140" x2="486" y2="140" stroke="#93C5FD" stroke-width="2.5"/>
-  <polygon points="496,140 482,133 482,147" fill="#93C5FD"/>
-  <text x="456" y="124" font-family="Arial, sans-serif" font-size="10.5" font-weight="bold" text-anchor="middle" fill="#93C5FD">FigForge</text>
-  <text x="456" y="160" font-family="Arial, sans-serif" font-size="9" text-anchor="middle" fill="#94A3B8">Red-Pen + IR</text>
+  <line x1="418" y1="142" x2="486" y2="142" stroke="#7CBBE6" stroke-width="2.2" stroke-linecap="round"/>
+  <polygon points="496,142 483,136 486,142 483,148" fill="#7CBBE6"/>
+  <text x="456" y="126" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#93C5FD">FigForge</text>
+  <text x="456" y="160" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="9" text-anchor="middle" fill="#94A3B8">Red-Pen + IR</text>
   <!-- Right: After -->
-  <rect x="512" y="24" width="424" height="232" rx="10" fill="#1E293B" stroke="#475569" stroke-width="1.3"/>
-  <rect x="526" y="36" width="160" height="22" rx="4" fill="#3B82F6"/>
-  <text x="606" y="51" font-family="Arial, sans-serif" font-size="11" font-weight="bold" text-anchor="middle" fill="#FFFFFF">AFTER: VENUE-GRADE</text>
-  <text x="700" y="51" font-family="Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#4ADE80">PASS (100/100)</text>
-  <g transform="translate(534,82)">
-    <polygon points="0,8 7,2 17,2 10,8" fill="#94A3B8"/><polygon points="10,8 17,2 17,74 10,80" fill="#64748B"/><rect x="0" y="8" width="10" height="72" fill="#CBD5E1" stroke="#475569" stroke-width="0.9"/>
-    <polygon points="15,8 22,2 32,2 25,8" fill="#94A3B8"/><polygon points="25,8 32,2 32,74 25,80" fill="#64748B"/><rect x="15" y="8" width="10" height="72" fill="#CBD5E1" stroke="#475569" stroke-width="0.9"/>
-    <polygon points="36,8 43,2 53,2 46,8" fill="#60A5FA"/><polygon points="46,8 53,2 53,74 46,80" fill="#2563EB"/><rect x="36" y="8" width="10" height="72" fill="#93C5FD" stroke="#1E3A8A" stroke-width="0.9"/>
-    <polygon points="51,8 58,2 68,2 61,8" fill="#60A5FA"/><polygon points="61,8 68,2 68,74 61,80" fill="#2563EB"/><rect x="51" y="8" width="10" height="72" fill="#93C5FD" stroke="#1E3A8A" stroke-width="0.9"/>
-    <text x="34" y="96" font-family="Arial, sans-serif" font-size="9" text-anchor="middle" fill="#CBD5E1">Frozen vs Adapted 3D Slabs</text>
+  <rect x="510" y="22" width="428" height="240" rx="14" fill="#162235" stroke="#334E73" stroke-width="1.1"/>
+  <rect x="524" y="34" width="166" height="22" rx="11" fill="#3B74B5"/>
+  <text x="607" y="49" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="10.5" font-weight="bold" text-anchor="middle" fill="#FFFFFF">AFTER: TOP-VENUE GRADE</text>
+  <text x="702" y="49" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="10.5" font-weight="bold" fill="#6EE7B7">PASS (100/100)</text>
+  <g transform="translate(532,80)">
+    <polygon points="0,8 6,2 16,2 10,8" fill="#64748B"/><polygon points="10,8 16,2 16,74 10,80" fill="#475569"/><rect x="0" y="8" width="10" height="72" rx="1" fill="#94A3B8" stroke="#64748B" stroke-width="0.7"/>
+    <polygon points="15,8 21,2 31,2 25,8" fill="#64748B"/><polygon points="25,8 31,2 31,74 25,80" fill="#475569"/><rect x="15" y="8" width="10" height="72" rx="1" fill="#94A3B8" stroke="#64748B" stroke-width="0.7"/>
+    <polygon points="36,8 42,2 52,2 46,8" fill="#60A5FA"/><polygon points="46,8 52,2 52,74 46,80" fill="#2563EB"/><rect x="36" y="8" width="10" height="72" rx="1" fill="#93C5FD" stroke="#60A5FA" stroke-width="0.7"/><rect x="37.5" y="72" width="7" height="5" rx="1.2" fill="#F08A62"/>
+    <polygon points="51,8 57,2 67,2 61,8" fill="#60A5FA"/><polygon points="61,8 67,2 67,74 61,80" fill="#2563EB"/><rect x="51" y="8" width="10" height="72" rx="1" fill="#93C5FD" stroke="#60A5FA" stroke-width="0.7"/><rect x="52.5" y="72" width="7" height="5" rx="1.2" fill="#F08A62"/>
+    <text x="34" y="98" font-family="Segoe UI, Arial, sans-serif" font-size="8.8" text-anchor="middle" fill="#CBD5E1">3D Gridded Slabs</text>
   </g>
-  <line x1="616" y1="126" x2="646" y2="126" stroke="#60A5FA" stroke-width="1.8"/><polygon points="652,126 644,122 644,130" fill="#60A5FA"/>
-  <polygon points="658,96 704,110 704,142 658,156" fill="#1E3A5F" stroke="#60A5FA" stroke-width="1.2"/>
-  <text x="681" y="130" font-family="Arial, sans-serif" font-size="9.5" font-weight="bold" text-anchor="middle" fill="#EFF6FF">GeM</text>
-  <line x1="708" y1="126" x2="736" y2="126" stroke="#60A5FA" stroke-width="1.8"/><polygon points="742,126 734,122 734,130" fill="#60A5FA"/>
-  <g transform="translate(756,74)">
-    <line x1="16" y1="92" x2="152" y2="92" stroke="#475569" stroke-width="1"/>
-    <line x1="16" y1="98" x2="16" y2="8" stroke="#475569" stroke-width="1"/>
-    <line x1="16" y1="92" x2="64" y2="16" stroke="#60A5FA" stroke-width="2.2"/><polygon points="67,11 58,18 66,22" fill="#60A5FA"/>
-    <line x1="16" y1="92" x2="140" y2="66" stroke="#F87171" stroke-width="2.2"/><polygon points="146,65 137,62 139,71" fill="#F87171"/>
-    <line x1="48" y1="42" x2="140" y2="66" stroke="#F87171" stroke-width="1.3" stroke-dasharray="3,2.5"/>
-    <line x1="16" y1="92" x2="104" y2="26" stroke="#F8FAFC" stroke-width="2"/><polygon points="109,22 99,25 105,31" fill="#F8FAFC"/>
-    <text x="52" y="16" font-family="Georgia, serif" font-size="11" font-style="italic" font-weight="bold" fill="#60A5FA">g&#770;</text>
-    <text x="148" y="68" font-family="Georgia, serif" font-size="11" font-style="italic" font-weight="bold" fill="#F87171">r</text>
-    <text x="108" y="22" font-family="Georgia, serif" font-size="10.5" font-style="italic" font-weight="bold" fill="#F8FAFC">f*</text>
-    <text x="82" y="108" font-family="Arial, sans-serif" font-size="9" text-anchor="middle" fill="#CBD5E1">Geometric Verb + Typeset Math</text>
+  <line x1="612" y1="124" x2="640" y2="124" stroke="#94A3B8" stroke-width="1.6" stroke-linecap="round"/><polygon points="647,124 639,120 641,124 639,128" fill="#94A3B8"/>
+  <polygon points="652,96 700,110 700,138 652,152" fill="#1E3A5F" stroke="#60A5FA" stroke-width="1"/>
+  <text x="676" y="128" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="bold" text-anchor="middle" fill="#E0F2FE">GeM</text>
+  <line x1="704" y1="124" x2="730" y2="124" stroke="#94A3B8" stroke-width="1.6" stroke-linecap="round"/><polygon points="737,124 729,120 731,124 729,128" fill="#94A3B8"/>
+  <g transform="translate(744,72)">
+    <rect x="0" y="0" width="176" height="114" rx="10" fill="#1E293B" stroke="#475569" stroke-width="0.8"/>
+    <polygon points="24,88 44,44 148,79" fill="#3B1D16" opacity="0.65"/>
+    <line x1="16" y1="88" x2="160" y2="88" stroke="#475569" stroke-width="0.85"/>
+    <line x1="24" y1="95" x2="24" y2="12" stroke="#475569" stroke-width="0.85"/>
+    <line x1="24" y1="88" x2="54" y2="20" stroke="#60A5FA" stroke-width="2" stroke-linecap="round"/><polygon points="56,15 50,21 53.5,20.5 55.5,24" fill="#60A5FA"/>
+    <line x1="24" y1="88" x2="148" y2="79" stroke="#F08A62" stroke-width="1.9" stroke-linecap="round"/><polygon points="154,78.5 146,75.5 148,78.8 146.5,82" fill="#F08A62"/>
+    <line x1="44" y1="44" x2="148" y2="79" stroke="#F08A62" stroke-width="1.2" stroke-dasharray="3,2.5"/>
+    <line x1="54" y1="20" x2="104" y2="37" stroke="#F08A62" stroke-width="1.25" stroke-dasharray="3,2"/>
+    <line x1="24" y1="88" x2="104" y2="37" stroke="#F8FAFC" stroke-width="1.9" stroke-linecap="round"/><polygon points="109,34 100,36 103.5,37.5 103.5,41" fill="#F8FAFC"/>
+    <text x="44" y="20" font-family="Georgia, serif" font-size="11" font-style="italic" font-weight="bold" fill="#93C5FD">g&#770;</text>
+    <text x="157" y="82" font-family="Georgia, serif" font-size="11" font-style="italic" font-weight="bold" fill="#FCA5A5">r</text>
+    <text x="114" y="36" font-family="Georgia, serif" font-size="10.5" font-style="italic" font-weight="bold" fill="#F8FAFC">f*</text>
+    <text x="88" y="106" font-family="Segoe UI, Arial, sans-serif" font-size="8.6" text-anchor="middle" fill="#CBD5E1">Geometric Verb + STIX Math</text>
   </g>
-  <g font-family="Arial, sans-serif" font-size="10" font-weight="bold" text-anchor="middle">
-    <rect x="534" y="212" width="84" height="24" rx="12" fill="#172554" stroke="#60A5FA"/><text x="576" y="228" fill="#93C5FD">Vector SVG</text>
-    <rect x="630" y="212" width="84" height="24" rx="12" fill="#172554" stroke="#60A5FA"/><text x="672" y="228" fill="#93C5FD">LaTeX PDF</text>
-    <rect x="726" y="212" width="90" height="24" rx="12" fill="#450A0A" stroke="#F87171"/><text x="771" y="228" fill="#FCA5A5">Native PPTX</text>
-    <rect x="828" y="212" width="94" height="24" rx="12" fill="#450A0A" stroke="#F87171"/><text x="875" y="228" fill="#FCA5A5">Visio .vsdx</text>
+  <g font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="9.8" font-weight="bold" text-anchor="middle">
+    <rect x="528" y="216" width="88" height="24" rx="12" fill="#172554" stroke="#60A5FA"/><text x="572" y="232" fill="#93C5FD">Vector SVG</text>
+    <rect x="626" y="216" width="88" height="24" rx="12" fill="#172554" stroke="#60A5FA"/><text x="670" y="232" fill="#93C5FD">LaTeX PDF</text>
+    <rect x="724" y="216" width="94" height="24" rx="12" fill="#431407" stroke="#F08A62"/><text x="771" y="232" fill="#FDBA74">Native PPTX</text>
+    <rect x="828" y="216" width="94" height="24" rx="12" fill="#431407" stroke="#F08A62"/><text x="875" y="232" fill="#FDBA74">Visio .vsdx</text>
   </g>
 </svg>

@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { resolveHeadlessBrowser, runPyHelper } from '../bridge/runtime.mjs';
 import { runsToPlainUnicode } from '../primitives/formula.mjs';
+import { exportSvg, hydrateProceduralAssets } from './svg.mjs';
 import { arrowHeadPolygon, round2, sanitizeSvgForRender, writeFileAtomic } from '../core/util.mjs';
 
 const RENDER_SLOT_COUNT = 8;
@@ -88,24 +89,61 @@ export function renderSvgToPng(svgContent, widthPt, heightPt, outputPngPath, sca
 }
 
 function buildEdgeArrowMeta(edge) {
+  const copy = { ...edge };
+  if (Array.isArray(edge.pathCmds) && edge.pathCmds.length >= 2) {
+    const first = edge.pathCmds[0];
+    const second = edge.pathCmds[1];
+    const last = edge.pathCmds[edge.pathCmds.length - 1];
+    const prev = edge.pathCmds[edge.pathCmds.length - 2];
+    if (edge.arrowEnd && !copy.arrowHead) {
+      const refX = last.op === 'C' ? last.x2 : last.op === 'Q' ? last.cx : prev.x;
+      const refY = last.op === 'C' ? last.y2 : last.op === 'Q' ? last.cy : prev.y;
+      copy.arrowHead = arrowHeadPolygon(last.x, last.y, refX, refY, 7.2, 2.75);
+    }
+    if (edge.arrowStart && !copy.arrowStartHead) {
+      const refX = second.op === 'C' ? second.x1 : second.op === 'Q' ? second.cx : second.x;
+      const refY = second.op === 'C' ? second.y1 : second.op === 'Q' ? second.cy : second.y;
+      copy.arrowStartHead = arrowHeadPolygon(first.x, first.y, refX, refY, 7.2, 2.75);
+    }
+    return copy;
+  }
   const pts = edge.points || [];
   if (pts.length < 2) return edge;
-  const copy = { ...edge };
   if (edge.arrowEnd && !copy.arrowHead) {
     const pPrev = pts[pts.length - 2];
     const pTip = pts[pts.length - 1];
-    copy.arrowHead = arrowHeadPolygon(pTip[0], pTip[1], pPrev[0], pPrev[1], 7.4, 3.1);
+    copy.arrowHead = arrowHeadPolygon(pTip[0], pTip[1], pPrev[0], pPrev[1], 7.2, 2.75);
   }
   if (edge.arrowStart && !copy.arrowStartHead) {
     const pStart = pts[0];
     const pNext = pts[1];
-    copy.arrowStartHead = arrowHeadPolygon(pStart[0], pStart[1], pNext[0], pNext[1], 7.4, 3.1);
+    copy.arrowStartHead = arrowHeadPolygon(pStart[0], pStart[1], pNext[0], pNext[1], 7.2, 2.75);
   }
   return copy;
 }
 
+function flattenSerializableCommands(commands, proceduralAssets) {
+  const out = [];
+  for (const c of commands || []) {
+    if (c.type === 'math') {
+      out.push({ ...c, fallbackText: runsToPlainUnicode(c.runs || []) });
+    } else if (c.type === 'procedural-image') {
+      const asset = proceduralAssets?.[c.id];
+      if (asset && asset.ok && asset.dataUri) {
+        out.push({ type: 'image', x: c.x, y: c.y, w: c.w, h: c.h, src: asset.dataUri });
+      } else {
+        out.push(...flattenSerializableCommands(c.fallbackCommands || [], proceduralAssets));
+      }
+    } else {
+      out.push(c);
+    }
+  }
+  return out;
+}
+
 /**
- * Export print-ready vector PDF (preserving vector paths, dashed lines, arrows, and STIX math).
+ * Export print-ready vector PDF (preserving 100% vector text, smooth Bezier paths, and STIX math).
+ * Uses filter-free SVG (`forPdf: true`) for headless Chromium to prevent filter rasterization bugs.
  */
 export function exportPdf(scene, svgContent, outputPdfPath, options = {}) {
   const absOut = path.resolve(outputPdfPath);
@@ -115,7 +153,12 @@ export function exportPdf(scene, svgContent, outputPdfPath, options = {}) {
   if (!options.preferMatplotlib) {
     const browser = resolveHeadlessBrowser();
     if (browser) {
-      const html = wrapSvgInHtml(svgContent, width, height);
+      // Regenerate filter-free vector SVG when SVG contains <filter> tags (prevents Chromium bug 360404666)
+      const pdfSafeSvg = (!options.useProvidedSvg && (/<filter\b/i.test(String(svgContent || '')) || !svgContent))
+        ? exportSvg(scene, { ...options, forPdf: true })
+        : svgContent;
+
+      const html = wrapSvgInHtml(pdfSafeSvg, width, height);
       const htmlPath = nextBoundedTempHtmlPath('figforge-pdf');
       writeFileAtomic(htmlPath, html);
       const fileUrl = pathToFileURL(htmlPath).href;
@@ -145,21 +188,22 @@ export function exportPdf(scene, svgContent, outputPdfPath, options = {}) {
     }
   }
 
+  const proceduralAssets = hydrateProceduralAssets(scene, options);
   const serializableScene = {
     canvas: scene.canvas,
-    theme: { canvas: scene.theme.canvas, mutedInk: scene.theme.mutedInk },
-    panels: scene.panels.map((p) => ({ commands: p.commands })),
+    theme: {
+      canvas: scene.theme.canvas,
+      mutedInk: scene.theme.mutedInk,
+      style: { preferSans: Boolean(scene.theme.style?.preferSans) },
+    },
+    panels: scene.panels.map((p) => ({ commands: flattenSerializableCommands(p.commands, proceduralAssets) })),
     nodes: scene.nodes.map((n) => ({
-      commands: n.commands.map((c) =>
-        c.type === 'math' ? { ...c, fallbackText: runsToPlainUnicode(c.runs || []) } : c,
-      ),
+      commands: flattenSerializableCommands(n.commands, proceduralAssets),
     })),
     edges: scene.edges.map(buildEdgeArrowMeta),
-    footerCommands: scene.footerCommands.map((c) =>
-      c.type === 'math' ? { ...c, fallbackText: runsToPlainUnicode(c.runs || []) } : c,
-    ),
-    legendCommands: scene.legendCommands,
-    annotationCommands: scene.annotationCommands,
+    footerCommands: flattenSerializableCommands(scene.footerCommands, proceduralAssets),
+    legendCommands: flattenSerializableCommands(scene.legendCommands, proceduralAssets),
+    annotationCommands: flattenSerializableCommands(scene.annotationCommands, proceduralAssets),
   };
 
   const pyRes = runPyHelper('pdf', { scene: serializableScene, outputPath: absOut });

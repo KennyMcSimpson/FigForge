@@ -14,9 +14,9 @@ import { resolveTheme } from '../src/core/themes.mjs';
 import { parseTexToRuns, runsToPlainUnicode } from '../src/primitives/formula.mjs';
 import { readJsonFile } from '../src/core/util.mjs';
 
-test('all 29 registered primitives render non-empty geometry without throwing', () => {
+test('all 36 registered primitives render non-empty geometry without throwing', () => {
   const primitives = listPrimitives();
-  assert.equal(primitives.length, 29);
+  assert.equal(primitives.length, 36);
   const theme = resolveTheme({ theme: 'academic-blue-coral', style: 'venue-clean' });
 
   for (const p of primitives) {
@@ -76,4 +76,26 @@ test('all 4 built-in scientific templates compile across SVG, PPTX, VSDX and pas
       assert.equal(report.checks.find((c) => c.id === 'BOX_ITIS').status, 'PASS');
     }
   }
+});
+
+test('v2.0 PDF filter safeguard, PPTX fmla syntax, and procedural vector fallback', () => {
+  const templates = listTemplates();
+  const eegTpl = templates.find((t) => t.id === 'eeg-cross-subject-decode');
+  assert.ok(eegTpl);
+  const spec = readJsonFile(eegTpl.path);
+  const scene = compileScene(spec);
+
+  // 1. PDF mode emits zero <filter> elements (avoids Chromium 360404666 text rasterization)
+  const pdfSvg = exportSvg(scene, { forPdf: true, disablePythonMath: true, disablePythonProcedural: true });
+  assert.equal(/<filter\b/i.test(pdfSvg), false, 'forPdf SVG must not emit <filter> tags');
+  assert.equal(/\bfilter=/i.test(pdfSvg), false, 'forPdf SVG must not reference filter=');
+
+  // 2. Normal SVG never wraps <text> inside a filtered <g>
+  const normalSvg = exportSvg(scene, { disablePythonMath: true, disablePythonProcedural: true });
+  assert.equal(/<g\b[^>]*filter=/i.test(normalSvg), false, 'SVG <g> groups must never carry filter=');
+
+  // 3. PPTX uses valid OOXML fmla="val N" (never invalid fval=)
+  const pptxBuf = exportPptxBuffer(scene, { disablePythonMath: true, disablePythonProcedural: true });
+  const pptxText = pptxBuf.toString('latin1');
+  assert.equal(pptxText.includes('fval='), false, 'PPTX must never emit invalid fval= attribute');
 });

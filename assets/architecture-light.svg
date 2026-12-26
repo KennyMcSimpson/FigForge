@@ -1,33 +1,45 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 210" width="920" height="210" role="img" aria-label="FigForge Architecture">
-  <rect width="920" height="210" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.4"/>
-  <g font-family="Arial, sans-serif" text-anchor="middle">
-    <rect x="24" y="48" width="166" height="114" rx="8" fill="#F8FAFC" stroke="#2B5B84" stroke-width="1.5"/>
-    <text x="107" y="76" font-size="12" font-weight="bold" fill="#1A2433">1. Semantic Spec</text>
-    <text x="107" y="98" font-size="10" fill="#475569">diagram.spec.json</text>
-    <text x="107" y="118" font-size="9.5" fill="#64748B">Thesis + 1 Spine</text>
-    <text x="107" y="135" font-size="9.5" fill="#64748B">Color Meaning Ledger</text>
-    <line x1="190" y1="105" x2="226" y2="105" stroke="#2B5B84" stroke-width="2"/><polygon points="234,105 224,100 224,110" fill="#2B5B84"/>
-    <rect x="236" y="34" width="212" height="142" rx="8" fill="#EFF6FF" stroke="#2B5B84" stroke-width="1.5"/>
-    <text x="342" y="60" font-size="12" font-weight="bold" fill="#1E3A5F">2. Scene IR + 29 Primitives</text>
-    <text x="342" y="84" font-size="9.5" fill="#334155">DL/CV: iso-stack, tensor-3d, token-strip</text>
-    <text x="342" y="102" font-size="9.5" fill="#334155">EEG/EMG: traces, topomap, spectrogram</text>
-    <text x="342" y="120" font-size="9.5" fill="#334155">Agents: hub, role, tool-belt, gate-shield</text>
-    <text x="342" y="138" font-size="9.5" fill="#334155">Math Verbs: ortho, LoRA, KL, FFT, grad</text>
-    <text x="342" y="158" font-size="9" font-style="italic" fill="#2B5B84">+ STIX vector math paths</text>
-    <line x1="448" y1="105" x2="484" y2="105" stroke="#2B5B84" stroke-width="2"/><polygon points="492,105 482,100 482,110" fill="#2B5B84"/>
-    <rect x="494" y="34" width="186" height="142" rx="8" fill="#FFF7F5" stroke="#C94A38" stroke-width="1.5"/>
-    <text x="587" y="60" font-size="12" font-weight="bold" fill="#991B1B">3. Red-Pen Auditor</text>
-    <text x="587" y="84" font-size="9.5" fill="#7F1D1D">3-Second Gaussian Squint</text>
-    <text x="587" y="102" font-size="9.5" fill="#7F1D1D">Box-itis &amp; Nesting Gate</text>
-    <text x="587" y="120" font-size="9.5" fill="#7F1D1D">Semantic Hue Restraint</text>
-    <text x="587" y="138" font-size="9.5" fill="#7F1D1D">Zero Code-Leak Scanner</text>
-    <text x="587" y="156" font-size="9.5" fill="#7F1D1D">Print Font &amp; Overlap Check</text>
-    <line x1="680" y1="105" x2="716" y2="105" stroke="#C94A38" stroke-width="2"/><polygon points="724,105 714,100 714,110" fill="#C94A38"/>
-    <rect x="726" y="34" width="170" height="142" rx="8" fill="#F8FAFC" stroke="#1A2433" stroke-width="1.5"/>
-    <text x="811" y="60" font-size="12" font-weight="bold" fill="#1A2433">4. Native Outputs</text>
-    <text x="811" y="86" font-size="10" font-weight="bold" fill="#2B5B84">SVG (Semantic &lt;g&gt;)</text>
-    <text x="811" y="108" font-size="10" font-weight="bold" fill="#2B5B84">PDF (LaTeX Vector)</text>
-    <text x="811" y="130" font-size="10" font-weight="bold" fill="#C94A38">PPTX (OOXML Shapes)</text>
-    <text x="811" y="152" font-size="10" font-weight="bold" fill="#C94A38">VSDX (MS-VSDX Glue)</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 218" width="940" height="218" role="img" aria-label="FigForge Architecture">
+  <defs>
+    <filter id="ash" x="-8%" y="-8%" width="118%" height="124%"><feDropShadow dx="0" dy="2" stdDeviation="3.2" flood-color="#0F172A" flood-opacity="0.06"/></filter>
+  </defs>
+  <rect width="940" height="218" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+  <g font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" text-anchor="middle">
+    <rect x="22" y="42" width="172" height="134" rx="12" fill="#F7F8FA" stroke="#CBD4DF" stroke-width="1.1" filter="url(#ash)"/>
+    <text x="108" y="72" font-size="11.5" font-weight="bold" fill="#1C2A33">1. Semantic Spec</text>
+    <text x="108" y="96" font-size="9.8" fill="#526575">diagram.spec.json</text>
+    <text x="108" y="118" font-size="9.2" fill="#64748B">Thesis + 1 Spine</text>
+    <text x="108" y="138" font-size="9.2" fill="#64748B">Pure-White Serif Craft</text>
+    <text x="108" y="156" font-size="9.2" fill="#64748B">Color Meaning Ledger</text>
+
+    <line x1="196" y1="109" x2="228" y2="109" stroke="#526575" stroke-width="1.7" stroke-linecap="round"/><polygon points="236,109 227,104.5 229,109 227,113.5" fill="#526575"/>
+
+    <rect x="238" y="28" width="224" height="162" rx="12" fill="#EFF6FF" stroke="#94BCE6" stroke-width="1.1" filter="url(#ash)"/>
+    <text x="350" y="56" font-size="11.5" font-weight="bold" fill="#1B3F6B">2. Scene IR + 36 Primitives</text>
+    <text x="350" y="82" font-size="9.3" fill="#334155">DL/CV: iso-stack, depth-stack, token-grid</text>
+    <text x="350" y="100" font-size="9.3" fill="#334155">EEG/EMG: Bezier traces, MNE topomap</text>
+    <text x="350" y="118" font-size="9.3" fill="#334155">Agents: icon cards, dock, shield gate</text>
+    <text x="350" y="136" font-size="9.3" fill="#334155">Math Verbs: ortho, LoRA, KL, FFT, grad</text>
+    <text x="350" y="158" font-size="9.0" font-style="italic" fill="#3B74B5">+ STIX vector math &amp; 21 crisp icons</text>
+    <text x="350" y="174" font-size="9.0" font-style="italic" fill="#3B74B5">+ Smooth Morlet / dipole rasters</text>
+
+    <line x1="464" y1="109" x2="496" y2="109" stroke="#526575" stroke-width="1.7" stroke-linecap="round"/><polygon points="504,109 495,104.5 497,109 495,113.5" fill="#526575"/>
+
+    <rect x="506" y="28" width="194" height="162" rx="12" fill="#FFF4EF" stroke="#E9A589" stroke-width="1.1" filter="url(#ash)"/>
+    <text x="603" y="56" font-size="11.5" font-weight="bold" fill="#7C321A">3. Red-Pen Auditor</text>
+    <text x="603" y="84" font-size="9.3" fill="#7C321A">3-Second Gaussian Squint</text>
+    <text x="603" y="103" font-size="9.3" fill="#7C321A">Box-itis &amp; Nesting Gate</text>
+    <text x="603" y="122" font-size="9.3" fill="#7C321A">Semantic Hue Restraint</text>
+    <text x="603" y="141" font-size="9.3" fill="#7C321A">Zero Code-Leak Scanner</text>
+    <text x="603" y="160" font-size="9.3" fill="#7C321A">Print Font &amp; Bounds Check</text>
+
+    <line x1="702" y1="109" x2="734" y2="109" stroke="#D96B43" stroke-width="1.7" stroke-linecap="round"/><polygon points="742,109 733,104.5 735,109 733,113.5" fill="#D96B43"/>
+
+    <rect x="744" y="28" width="174" height="162" rx="12" fill="#F0FAF3" stroke="#8CC9A2" stroke-width="1.1" filter="url(#ash)"/>
+    <text x="831" y="56" font-size="11.5" font-weight="bold" fill="#1E4F35">4. Native Outputs</text>
+    <text x="831" y="86" font-size="9.8" font-weight="bold" fill="#1B3F6B">SVG (Semantic &lt;g&gt;)</text>
+    <text x="831" y="108" font-size="9.8" font-weight="bold" fill="#1B3F6B">PDF (Filter-Free Vector)</text>
+    <text x="831" y="130" font-size="9.8" font-weight="bold" fill="#7C321A">PPTX (OOXML Bezier)</text>
+    <text x="831" y="152" font-size="9.8" font-weight="bold" fill="#7C321A">VSDX (MS-VSDX Glue)</text>
+    <text x="831" y="172" font-size="8.8" fill="#526575">Zero repair dialogs</text>
   </g>
 </svg>

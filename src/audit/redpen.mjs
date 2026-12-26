@@ -93,6 +93,20 @@ function checkPanelNestingDepth(panels) {
     }
     if (depth > maxDepth) maxDepth = depth;
   }
+  // Also catch pathological >=3 nested soft-zones or systems-lanes (while keeping 1-level trays legal)
+  const softZones = panels.filter((p) => p.style === 'soft-zone' || p.style === 'systems-lane');
+  for (const inner of softZones) {
+    let depth = 1;
+    for (const outer of softZones) {
+      if (outer.id === inner.id) continue;
+      const ib = inner.box;
+      const ob = outer.box;
+      if (ib.x >= ob.x - 2 && ib.y >= ob.y - 2 && ib.x + ib.w <= ob.x + ob.w + 2 && ib.y + ib.h <= ob.y + ob.h + 2) {
+        depth += 1;
+      }
+    }
+    if (depth >= 3 && depth > maxDepth) maxDepth = depth;
+  }
   return maxDepth;
 }
 
@@ -261,6 +275,7 @@ export function auditSpec(rawSpec, options = {}) {
   for (const p of scene.spec.panels) {
     checkText(p.label, `panel:${p.id}.label`);
     checkText(p.sublabel, `panel:${p.id}.sublabel`);
+    checkText(p.badge, `panel:${p.id}.badge`);
   }
   for (const n of scene.spec.nodes) {
     checkText(n.title, `node:${n.id}.title`);
@@ -277,12 +292,30 @@ export function auditSpec(rawSpec, options = {}) {
       if (Array.isArray(n.props.tools)) {
         for (const t of n.props.tools) checkText(t, `node:${n.id}.props.tools`);
       }
+      for (const runsKey of ['labelRuns', 'sublabelRuns']) {
+        if (Array.isArray(n.props[runsKey])) {
+          const validRuns = n.props[runsKey].filter((r) => r && typeof r === 'object');
+          const joined = validRuns.map((r) => String(r.text ?? '')).join('');
+          checkText(joined, `node:${n.id}.props.${runsKey}`);
+        }
+      }
     }
   }
-  // Also scan rendered Scene IR text commands directly so no primitive-level prose can slip past
+  // Also scan rendered Scene IR text commands directly (both text & concatenated runs) so no primitive-level prose can slip past
   for (const n of scene.nodes) {
     for (const cmd of n.commands) {
-      if (cmd.type === 'text') checkText(cmd.text, `rendered:${n.id}`);
+      if (cmd.type === 'text') {
+        checkText(cmd.text, `rendered:${n.id}`);
+        if (Array.isArray(cmd.runs) && cmd.runs.length > 0) {
+          const joinedRuns = cmd.runs
+            .filter((r) => r && typeof r === 'object')
+            .map((r) => String(r.text ?? ''))
+            .join('');
+          if (joinedRuns && joinedRuns !== String(cmd.text || '')) {
+            checkText(joinedRuns, `rendered:${n.id}.runs`);
+          }
+        }
+      }
     }
   }
   for (const e of scene.spec.edges) {

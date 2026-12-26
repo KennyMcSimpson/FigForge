@@ -1,6 +1,6 @@
 {
   "name": "figforge",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "description": "Deterministic academic diagram compiler and De-AI red-pen auditor exporting editable SVG, vector PDF, native PPTX, and native Visio (.vsdx).",
   "type": "module",
   "license": "MIT",
