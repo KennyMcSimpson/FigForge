@@ -172,14 +172,31 @@ function tiltedGriddedSlabCommands(x, y, faceDx, faceSkewY, faceH, thick, ramp, 
 export function renderIsoStack(node, theme) {
   const { x, y, w, h } = node;
   const props = node.props || {};
+  const MAX_ISO_GROUPS = 8;
+  const MAX_ISO_LAYERS = 48;
   const rawGroups = Array.isArray(props.groups) && props.groups.length > 0
     ? props.groups
     : [{ count: clamp(props.count ?? 8, 1, 24, 8), role: node.role || 'primary', label: props.groupLabel || '' }];
-  const groups = rawGroups.slice(0, 8).map((g) => ({
-    ...g,
-    count: Math.round(clamp(g.count ?? 1, 1, 24, 1)),
-  }));
-  const totalLayers = Math.min(48, groups.reduce((acc, g) => acc + g.count, 0));
+  const scanLimit = Math.min(rawGroups.length, MAX_ISO_GROUPS * 4);
+  const groups = [];
+  let totalLayers = 0;
+  for (let gi = 0; gi < scanLimit; gi += 1) {
+    if (groups.length >= MAX_ISO_GROUPS || totalLayers >= MAX_ISO_LAYERS) break;
+    const raw = rawGroups[gi];
+    if (!raw || typeof raw !== 'object') continue;
+    const count = Math.min(
+      MAX_ISO_LAYERS - totalLayers,
+      Math.round(clamp(raw.count ?? 1, 1, 24, 1)),
+    );
+    if (count <= 0) continue;
+    groups.push({ ...raw, count, label: raw.label ? String(raw.label) : '' });
+    totalLayers += count;
+  }
+  if (groups.length === 0) {
+    const fallbackCount = Math.round(clamp(props.count ?? 8, 1, 24, 8));
+    groups.push({ count: fallbackCount, role: node.role || 'primary', label: props.groupLabel ? String(props.groupLabel) : '' });
+    totalLayers = fallbackCount;
+  }
   const headerH = node.label ? 15 : 0;
   const footerH = node.sublabel ? 13 : 0;
   const groupLabelH = groups.some((g) => g.label) ? 20 : 0;
@@ -1212,7 +1229,7 @@ export function renderAttentionHeatmap(node, theme) {
   const ramp = theme.resolveRamp(node.role, 'primary');
   const topH = node.label ? 15 : 0;
   const botH = node.sublabel ? 14 : 0;
-  const side = Math.min(w - 6, h - topH - botH - 4);
+  const side = Math.max(4, Math.min(w - 6, h - topH - botH - 4));
   const gx = x + (w - side) / 2;
   const gy = y + topH + 2;
   const cell = side / size;

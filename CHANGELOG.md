@@ -2,6 +2,22 @@
 
 All notable changes to **FigForge** will be documented in this file.
 
+## [0.5.1] - 2026-12-28
+
+### Security & Robustness
+- **Fixpoint SVG Sanitizer (`src/core/util.mjs`)**: Hardened `sanitizeSvgForRender` against nested `<scr<script>ipt>` reconstruction, whitespace-free event handlers (`<svg/onload=...>`), unquoted and entity-obfuscated `javascript:`/`vbscript:`/`data:image/svg+xml`, dangerous `<style>`/`<animate*>`/`<set>` tags, and external `<use>` links while preserving internal `#id` matplotlib STIX `<use>` glyph references. Also sanitized `standaloneSvg` before PPTX embedding (`src/exporters/pptx.mjs`).
+- **Prototype-Pollution & DoS Hardening (`src/core/spec.mjs`, `themes.mjs`, `primitives/index.mjs`, `zip.mjs`, `installer.mjs`)**: Blocked `__proto__`/`constructor`/`prototype` keys across incoming specs; added strict `Object.hasOwn` / null-prototype guards across theme, colormap, primitive, and formula lookup tables; added bounded spec array limits, 16 MiB external-audit and base64 image caps, ZIP path-traversal/stored-size/entry-count guards, `STORE` compression for PNG/JPEG ZIP entries, and `resolveWithNearestRealAncestor` in default installer target resolution.
+- **Strict Spec & CLI Validation (`src/core/spec.mjs`, `bin/figforge.mjs`)**: Inherited venue-specific `defaultPrintWidthMm` when omitted; enforced `route`/`fromPort`/`toPort`/`labelStyle` enums and rejected unrouted self-loops; dynamically read CLI version from `package.json`; rejected unknown `--flags` instead of silently ignoring typos.
+
+### Fixed — Exporter Parity, Primitives & Geometry
+- **Visio `.vsdx` Unit & Font Parity (`src/exporters/vsdx.mjs`)**: Fixed `LineWeight` and `Size` unit-tag mismatch (`U="PT"` -> `U="IN"` to match internal inch values across Visio 2024 and draw.io), registered 6 canonical fonts in `FaceNames` with normalized MS-VSDX `2012/main` font names, clamped `Rounding` to half-dimensions, added `FillBkgndTrans`/`LineColorTrans`, and mapped dash patterns (`dot`/`dash`/`dash-dot`/`long`).
+- **SVG & PPTX Craft Parity (`src/exporters/svg.mjs`, `src/exporters/pptx.mjs`)**: Replaced `baseline-shift="sub|super"` with stack-balanced `dy` offsets for Adobe Illustrator/Figma/Typst compatibility; added per-diagram `<defs>` `idPrefix`; unified arrowhead dimensions (`5.8 x 2.25`); fixed PPTX math fallback (`{ sans: false }`), `estimateTextWidth` sizing, `<a:ea>` font tags, full `prstDash` mapping, edge `haloGap` backing strokes, and raw `image/webp` rejection.
+- **Layout & Primitive Bugs (`src/core/layout.mjs`, `util.mjs`, `src/primitives/*.mjs`)**: Prevented non-overlapping horizontal/vertical connectors from snapping off node borders; fixed `roundedOrthoPathCmds` short-segment diagonal slant; sampled enclosing panel background for edge `haloColor`; fixed invisible white `theta*` in `loss-landscape`; fixed recursive `\hat`/`\bar`/`\tilde`/`\mathrm` and `\frac` parenthesization in `formula.mjs`; matched `fourier-transform` peaks to signal frequencies and prevented narrow-box reversed arrows; clamped `graph-message` radii and `eeg-traces`/`topomap`/`brain-cortex`/`gate-shield`/`agent-role`/`tool-belt`/`orchestrator-hub` bounds; capped `iso-stack` total groups.
+- **Color Contrast & Red-Pen Accuracy (`src/core/themes.mjs`, `src/audit/redpen.mjs`)**: Improved WCAG/grayscale contrast on `okabe-ito-clean` `amber`, all theme `frozen` roles, and `primary` vs `violet` luminance separation; added small-graph guard on `BOX_ITIS`, `<defs>`/`<clipPath>` stripping for external SVG `<rect>` counts, deterministic sorted circular hue clustering, full-layer font scanning (including subscripts), global `/g` code-leak counting with academic benchmark allowlist (`ImageNet_1k`, `ResNet_50`, etc.).
+
+### Performance
+- **Single-Process Python Batching & Zero-`scipy` Squint (`src/bridge/py-helper.py`, `runtime.mjs`, `pdf.mjs`, `squint.mjs`, `index.mjs`)**: Added zero-daemon `py-helper.py batch` command so `buildDiagram` hydrates `mathtext` + `procedural` assets in one Python process (skipping STIX PNGs when `pptx` is not requested), removed the hard `scipy` dependency via pure-numpy 8-connected-component BFS and separable Gaussian fallback, reused compiled `scene` and rendered `pngPath` inside `auditSpec` (eliminating duplicate compilation and a 3rd Chromium launch), and aligned `cmd_pdf` with `mathtext.fontset="stix"`, `ps.fonttype=42`, draw-order `zorder`, `rx` clipping, `runs`, `haloGap`, and SVG-matched arrows.
+
 ## [0.5.0] - 2026-12-26
 
 ### Changed — Four Distinct Top-Venue Publication Presets & Ultra-Compact Layouts

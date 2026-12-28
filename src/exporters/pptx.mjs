@@ -1,8 +1,52 @@
 import { buildZipBuffer } from './zip.mjs';
 import { hydrateMathAssets, hydrateProceduralAssets } from './svg.mjs';
-import { assertSafeImageSrc, clamp, escXml, normalizeHex } from '../core/util.mjs';
+import {
+  assertSafeImageSrc,
+  clamp,
+  escXml,
+  estimateTextWidth,
+  normalizeHex,
+  sanitizeSvgForRender,
+} from '../core/util.mjs';
 
 const EMU_PER_PT = 12700;
+const MAX_EMBED_IMAGE_BYTES = 16 * 1024 * 1024; // 16 MiB
+
+function decodeBase64Image(base64Payload, label) {
+  const cleaned = String(base64Payload || '').replace(/\s+/g, '');
+  if (!cleaned) {
+    throw new Error(`Invalid ${label}: empty base64 image payload`);
+  }
+  const pad = cleaned.endsWith('==') ? 2 : (cleaned.endsWith('=') ? 1 : 0);
+  const estimatedBytes = Math.floor((cleaned.length * 3) / 4) - pad;
+  if (estimatedBytes > MAX_EMBED_IMAGE_BYTES) {
+    throw new Error(`Blocked oversized ${label}: exceeds ${MAX_EMBED_IMAGE_BYTES} byte limit`);
+  }
+  const buf = Buffer.from(cleaned, 'base64');
+  if (buf.length > MAX_EMBED_IMAGE_BYTES) {
+    throw new Error(`Blocked oversized ${label}: exceeds ${MAX_EMBED_IMAGE_BYTES} byte limit`);
+  }
+  return buf;
+}
+
+function mapDashToPrstDash(dash) {
+  if (!dash) return null;
+  if (dash === true) return 'dash';
+  const raw = String(dash).trim().toLowerCase();
+  if (!raw || raw === 'none' || raw === 'solid') return null;
+  if (raw === 'dot' || raw === 'dotted' || raw === 'sysdot') return 'sysDot';
+  if (raw === 'long' || raw === 'long-dash' || raw === 'longdash' || raw === 'lgdash') return 'lgDash';
+  if (raw === 'dash-dot' || raw === 'dashdot' || raw === 'sysdashdot') return 'dashDot';
+  if (raw === 'dash' || raw === 'dashed') return 'dash';
+
+  const nums = raw.split(/[\s,]+/).map(Number).filter((n) => Number.isFinite(n) && n >= 0);
+  if (nums.length === 0) return 'dash';
+  if (nums.length >= 4) return 'dashDot';
+  const on = nums[0];
+  if (on <= 2.2) return 'sysDot';
+  if (on >= 7) return 'lgDash';
+  return 'dash';
+}
 
 function ptToEmu(pt) {
   return Math.round(Number(pt) * EMU_PER_PT);
@@ -47,7 +91,8 @@ function lineXml(stroke, strokeWidth = 1.0, dash = null, options = {}) {
   const h = hex6(stroke);
   if (!h) return '<a:ln><a:noFill/></a:ln>';
   const wEmu = Math.max(3175, Math.round(Number(strokeWidth || 1) * EMU_PER_PT));
-  const dashTag = dash ? '<a:prstDash val="dash"/>' : '';
+  const prstDash = mapDashToPrstDash(dash);
+  const dashTag = prstDash ? `<a:prstDash val="${prstDash}"/>` : '';
   const headEnd = options.arrowStart ? '<a:headEnd type="stealth" w="med" len="med"/>' : '';
   const tailEnd = options.arrowEnd ? '<a:tailEnd type="stealth" w="med" len="med"/>' : '';
   return `<a:ln w="${wEmu}" cap="rnd">${solidFillXml(stroke, options.opacity)}${dashTag}<a:round/>${headEnd}${tailEnd}</a:ln>`;
@@ -232,7 +277,7 @@ function makeTextBox(id, name, x, y, w, h, runs, opts = {}) {
       const bAttr = r.bold ? ' b="1"' : '';
       const iAttr = r.italic ? ' i="1"' : '';
       const baseAttr = r.sub ? ' baseline="-25000"' : r.sup ? ' baseline="30000"' : '';
-      return `<a:r><a:rPr lang="en-US" sz="${sz}"${bAttr}${iAttr}${baseAttr} dirty="0"><a:solidFill><a:srgbClr val="${defaultColor}"/></a:solidFill><a:latin typeface="${fontFace}"/></a:rPr><a:t>${escXml(r.text)}</a:t></a:r>`;
+      return `<a:r><a:rPr lang="en-US" sz="${sz}"${bAttr}${iAttr}${baseAttr} dirty="0"><a:solidFill><a:srgbClr val="${defaultColor}"/></a:solidFill><a:latin typeface="${fontFace}"/><a:ea typeface="${fontFace}"/></a:rPr><a:t>${escXml(r.text)}</a:t></a:r>`;
     })
     .join('');
 
@@ -328,11 +373,16 @@ export function exportPptxBuffer(scene, options = {}) {
     const safeSrc = assertSafeImageSrc(dataUri, `${name}.src`);
     const m = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\r\n]+)$/i.exec(safeSrc);
     if (!m) return;
-    const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
+    const rawFmt = m[1].toLowerCase();
+    if (rawFmt === 'webp') {
+      throw new Error(`Unsupported raw image/webp for PPTX embedding (${name}); convert to PNG or JPEG to avoid PowerPoint repair prompts`);
+    }
+    const ext = rawFmt === 'jpeg' ? 'jpg' : rawFmt;
+    const imgBuf = decodeBase64Image(m[2], `${name}.src`);
     const idx = mediaCounter++;
     const imgName = `img${idx}.${ext}`;
     const rIdImg = `rId${nextRelNum++}`;
-    mediaEntries.push({ name: `ppt/media/${imgName}`, data: Buffer.from(m[2], 'base64') });
+    mediaEntries.push({ name: `ppt/media/${imgName}`, data: imgBuf });
     slideRels.push({
       id: rIdImg,
       type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
@@ -480,7 +530,7 @@ export function exportPptxBuffer(scene, options = {}) {
           }))
           : [{ text: String(cmd.text || ''), bold: cmd.fontWeight === 'bold', italic: cmd.fontStyle === 'italic' }];
         const measuredText = runs.map((r) => r.text).join('');
-        const estW = Math.max(28, measuredText.length * fs * 0.65 + 12);
+        const estW = Math.max(28, estimateTextWidth(measuredText, fs) * 1.05 + 12);
         const boxH = Math.max(13, fs * 1.38);
         let tx = cmd.x;
         if (cmd.align === 'center' || cmd.align === 'middle') tx = cmd.x - estW / 2;
@@ -507,49 +557,57 @@ export function exportPptxBuffer(scene, options = {}) {
       case 'math': {
         const asset = mathAssets?.[cmd.id];
         if (asset && asset.ok && asset.standaloneSvg && asset.pngBase64) {
-          const vb = asset.viewBox || [0, 0, asset.widthPt || 90, asset.heightPt || 16];
-          const scale = Math.min(1.18, cmd.w / Math.max(vb[2], 1), cmd.h / Math.max(vb[3], 1));
-          const dispW = vb[2] * scale;
-          const dispH = vb[3] * scale;
-          let mx = cmd.x;
-          if (cmd.align === 'center') mx = cmd.x + (cmd.w - dispW) / 2;
-          else if (cmd.align === 'right' || cmd.align === 'end') mx = cmd.x + cmd.w - dispW;
-          const my = cmd.y + (cmd.h - dispH) / 2;
+          let pngBuf = null;
+          try {
+            pngBuf = decodeBase64Image(asset.pngBase64, `math[${cmd.id}].png`);
+          } catch {
+            pngBuf = null;
+          }
+          if (pngBuf) {
+            const vb = asset.viewBox || [0, 0, asset.widthPt || 90, asset.heightPt || 16];
+            const scale = Math.min(1.18, cmd.w / Math.max(vb[2], 1), cmd.h / Math.max(vb[3], 1));
+            const dispW = vb[2] * scale;
+            const dispH = vb[3] * scale;
+            let mx = cmd.x;
+            if (cmd.align === 'center') mx = cmd.x + (cmd.w - dispW) / 2;
+            else if (cmd.align === 'right' || cmd.align === 'end') mx = cmd.x + cmd.w - dispW;
+            const my = cmd.y + (cmd.h - dispH) / 2;
 
-          const idx = mediaCounter++;
-          const pngName = `math${idx}.png`;
-          const svgName = `math${idx}.svg`;
-          const rIdPng = `rId${nextRelNum++}`;
-          const rIdSvg = `rId${nextRelNum++}`;
+            const idx = mediaCounter++;
+            const pngName = `math${idx}.png`;
+            const svgName = `math${idx}.svg`;
+            const rIdPng = `rId${nextRelNum++}`;
+            const rIdSvg = `rId${nextRelNum++}`;
 
-          mediaEntries.push({ name: `ppt/media/${pngName}`, data: Buffer.from(asset.pngBase64, 'base64') });
-          mediaEntries.push({ name: `ppt/media/${svgName}`, data: Buffer.from(asset.standaloneSvg, 'utf8') });
-          slideRels.push({
-            id: rIdPng,
-            type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
-            target: `../media/${pngName}`,
-          });
-          slideRels.push({
-            id: rIdSvg,
-            type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
-            target: `../media/${svgName}`,
-          });
-          shapesXml.push(makeSvgPicture(nextShapeId++, `math-${cmd.id}`, mx, my, dispW, dispH, rIdPng, rIdSvg));
-        } else {
-          const runs = Array.isArray(cmd.runs) && cmd.runs.length > 0 ? cmd.runs : [{ text: cmd.tex }];
-          shapesXml.push(
-            makeTextBox(
-              nextShapeId++,
-              `math-${cmd.id}`,
-              cmd.x,
-              cmd.y,
-              cmd.w,
-              cmd.h,
-              runs,
-              { fontSize: cmd.fontSize || 10.5, align: cmd.align || 'left', fill: cmd.color || scene.theme.ink, serif: true },
-            ),
-          );
+            mediaEntries.push({ name: `ppt/media/${pngName}`, data: pngBuf });
+            mediaEntries.push({ name: `ppt/media/${svgName}`, data: Buffer.from(sanitizeSvgForRender(asset.standaloneSvg), 'utf8') });
+            slideRels.push({
+              id: rIdPng,
+              type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
+              target: `../media/${pngName}`,
+            });
+            slideRels.push({
+              id: rIdSvg,
+              type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
+              target: `../media/${svgName}`,
+            });
+            shapesXml.push(makeSvgPicture(nextShapeId++, `math-${cmd.id}`, mx, my, dispW, dispH, rIdPng, rIdSvg));
+            break;
+          }
         }
+        const runs = Array.isArray(cmd.runs) && cmd.runs.length > 0 ? cmd.runs : [{ text: cmd.tex }];
+        shapesXml.push(
+          makeTextBox(
+            nextShapeId++,
+            `math-${cmd.id}`,
+            cmd.x,
+            cmd.y,
+            cmd.w,
+            cmd.h,
+            runs,
+            { fontSize: cmd.fontSize || 10.5, align: cmd.align || 'left', fill: cmd.color || scene.theme.ink, sans: false },
+          ),
+        );
         break;
       }
       case 'image': {
@@ -574,6 +632,32 @@ export function exportPptxBuffer(scene, options = {}) {
     for (const c of p.commands) emitCommand(c, `panel-${p.id}`);
   }
   for (const e of scene.edges) {
+    if (e.haloGap) {
+      const haloStroke = e.haloColor || scene.theme.canvas;
+      const haloWidth = Number(e.strokeWidth || 1) + 3.2;
+      if (e.pathCmds && e.pathCmds.length >= 2) {
+        shapesXml.push(
+          makeBezierPathShape(
+            nextShapeId++,
+            `edge-halo-${e.id}`,
+            e.pathCmds,
+            { fill: 'none', stroke: haloStroke, strokeWidth: haloWidth, opacity: 1 },
+            { arrowStart: false, arrowEnd: false },
+          ),
+        );
+      } else {
+        shapesXml.push(
+          makeCustomPathShape(
+            nextShapeId++,
+            `edge-halo-${e.id}`,
+            e.points,
+            false,
+            { fill: 'none', stroke: haloStroke, strokeWidth: haloWidth, opacity: 1 },
+            { arrowStart: false, arrowEnd: false },
+          ),
+        );
+      }
+    }
     if (e.pathCmds && e.pathCmds.length >= 2) {
       shapesXml.push(
         makeBezierPathShape(
@@ -659,11 +743,11 @@ ${shapesXml.join('\n')}
 ${slideRels.map((r) => `  <Relationship Id="${r.id}" Type="${r.type}" Target="${r.target}"/>`).join('\n')}
 </Relationships>`;
 
+  const bodyFont = scene.theme.style.preferSans ? 'Arial' : 'Times New Roman';
   const mediaExts = new Set(mediaEntries.map((m) => m.name.split('.').pop().toLowerCase()));
   const mediaDefaults = [];
   if (mediaExts.has('png')) mediaDefaults.push('<Default Extension="png" ContentType="image/png"/>');
   if (mediaExts.has('jpg')) mediaDefaults.push('<Default Extension="jpg" ContentType="image/jpeg"/>');
-  if (mediaExts.has('webp')) mediaDefaults.push('<Default Extension="webp" ContentType="image/webp"/>');
   if (mediaExts.has('svg')) mediaDefaults.push('<Default Extension="svg" ContentType="image/svg+xml"/>');
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -713,7 +797,7 @@ ${slideRels.map((r) => `  <Relationship Id="${r.id}" Type="${r.type}" Target="${
   <p:notesSz cx="${slideH}" cy="${slideW}"/>
   <p:defaultTextStyle>
     <a:defPPr><a:defRPr lang="en-US"/></a:defPPr>
-    <a:lvl1pPr marL="0" algn="l"><a:defRPr sz="1100"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="Times New Roman"/></a:defRPr></a:lvl1pPr>
+    <a:lvl1pPr marL="0" algn="l"><a:defRPr sz="1100"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="${bodyFont}"/><a:ea typeface="${bodyFont}"/></a:defRPr></a:lvl1pPr>
   </p:defaultTextStyle>
 </p:presentation>`;
 
@@ -738,8 +822,8 @@ ${slideRels.map((r) => `  <Relationship Id="${r.id}" Type="${r.type}" Target="${
   <p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>
   <p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>
   <p:txStyles>
-    <p:titleStyle><a:lvl1pPr algn="ctr"><a:defRPr sz="2400"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:lvl1pPr></p:titleStyle>
-    <p:bodyStyle><a:lvl1pPr algn="l"><a:defRPr sz="1100"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="Segoe UI"/></a:defRPr></a:lvl1pPr></p:bodyStyle>
+    <p:titleStyle><a:lvl1pPr algn="ctr"><a:defRPr sz="2400"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="Segoe UI"/><a:ea typeface="Segoe UI"/></a:defRPr></a:lvl1pPr></p:titleStyle>
+    <p:bodyStyle><a:lvl1pPr algn="l"><a:defRPr sz="1100"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="Segoe UI"/><a:ea typeface="Segoe UI"/></a:defRPr></a:lvl1pPr></p:bodyStyle>
     <p:otherStyle><a:defPPr><a:defRPr lang="en-US"/></a:defPPr></p:otherStyle>
   </p:txStyles>
 </p:sldMaster>`;
@@ -774,8 +858,8 @@ ${slideRels.map((r) => `  <Relationship Id="${r.id}" Type="${r.type}" Target="${
       <a:hlink><a:srgbClr val="${hex6(r.primary, '3B74B5')}"/></a:hlink><a:folHlink><a:srgbClr val="${hex6(scene.theme.mutedInk, '526575')}"/></a:folHlink>
     </a:clrScheme>
     <a:fontScheme name="FigForge">
-      <a:majorFont><a:latin typeface="Times New Roman"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont>
-      <a:minorFont><a:latin typeface="Times New Roman"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont>
+      <a:majorFont><a:latin typeface="${bodyFont}"/><a:ea typeface="${bodyFont}"/><a:cs typeface=""/></a:majorFont>
+      <a:minorFont><a:latin typeface="${bodyFont}"/><a:ea typeface="${bodyFont}"/><a:cs typeface=""/></a:minorFont>
     </a:fontScheme>
     <a:fmtScheme name="FigForge">
       <a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>

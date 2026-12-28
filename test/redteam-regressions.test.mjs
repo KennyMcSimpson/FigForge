@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
 import {
   auditSpec,
@@ -23,9 +24,12 @@ import {
   escXml,
   sanitizeBaseName,
   writeFileAtomic,
+  roundedOrthoPathCmds,
+  round2,
 } from '../src/core/util.mjs';
 import { buildZipBuffer, readZipEntries } from '../src/exporters/zip.mjs';
-import { PLUGIN_ROOT, runPyHelper } from '../src/bridge/runtime.mjs';
+import { PLUGIN_ROOT, runPyHelper, runPyBatch } from '../src/bridge/runtime.mjs';
+import { parseTexToRuns } from '../src/primitives/formula.mjs';
 
 const CLI_PATH = path.join(PLUGIN_ROOT, 'bin', 'figforge.mjs');
 const TINY_PNG_DATA_URI = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8X8AAAAASUVORK5CYII=';
@@ -484,9 +488,10 @@ test('v0.3.0 craft regressions: multi-subpath Visio geometry, typographic text r
   };
   const scene = compileScene(spec);
 
-  // SVG must emit typographic subscript tspan runs
+  // SVG must emit stack-balanced dy subscript tspan runs (no baseline-shift for Illustrator/Figma parity)
   const svgOut = exportSvg(scene, { disablePythonMath: true, disablePythonProcedural: true });
-  assert.ok(svgOut.includes('baseline-shift="sub"'), 'SVG must render subscript tspan runs');
+  assert.equal(svgOut.includes('baseline-shift='), false, 'SVG must avoid baseline-shift in favor of explicit dy offsets');
+  assert.ok(svgOut.includes('font-size="0.72em"') && svgOut.includes('dy="'), 'SVG must render subscript tspan runs with dy');
 
   // PPTX must emit baseline="-25000" subscript runs and zero NaN
   const pptxZip = readZipEntries(exportPptxBuffer(scene, { disablePythonMath: true, disablePythonProcedural: true }));
@@ -670,7 +675,12 @@ test('v0.3.0 craft regressions: multi-subpath Visio geometry, typographic text r
   const natPptx = readZipEntries(exportPptxBuffer(natureScene, { disablePythonMath: true, disablePythonProcedural: true }));
   assert.ok(natPptx.get('ppt/slides/slide1.xml').toString('utf8').includes('typeface="Arial"'));
   const natVsdx = readZipEntries(exportVsdxBuffer(natureScene));
-  assert.ok(natVsdx.get('visio/pages/page1.xml').toString('utf8').includes('V="Arial"'));
+  const natVsdxDoc = natVsdx.get('visio/document.xml').toString('utf8');
+  const natVsdxPage = natVsdx.get('visio/pages/page1.xml').toString('utf8');
+  assert.ok(natVsdxDoc.includes('ID="2" NameU="Arial"'), 'VSDX document.xml must register Arial in FaceNames');
+  assert.ok(natVsdxPage.includes('N="Font" V="Arial"'), 'VSDX 2012/main page must reference canonical Arial font name');
+  assert.equal(natVsdxPage.includes('U="PT"'), false, 'VSDX must use U="IN" to match inch values');
+  assert.equal(natVsdxDoc.includes('U="PT"'), false, 'VSDX document styles must use U="IN" to match inch values');
 
   // P1 & P2 regressions for v0.5.0: matplotlib PDF propagates preferSans; labelColor/legendGap/proto venue & 3-deep systems-lane guarded
   const badV5 = validateSpec({
@@ -737,5 +747,308 @@ test('v0.3.0 craft regressions: multi-subpath Visio geometry, typographic text r
     const theoryRes = exportPdf(theoryScene, theorySvg, theoryPdfPath, { preferMatplotlib: true, disablePythonProcedural: true });
     assert.equal(theoryRes.engine, 'matplotlib-vector-pdf');
     assert.ok(fs.readFileSync(theoryPdfPath).toString('latin1').includes('STIXGeneral'), 'Theory matplotlib PDF must embed serif STIXGeneral');
+  }
+});
+
+test('v0.5.1 security hardening: fixpoint SVG sanitizer, prototype pollution, ZIP traversal/STORE, and WebP block', () => {
+  // Fixpoint nested script + whitespace-free onload + unquoted javascript: + external <use> while preserving STIX internal #id <use>
+  const evilSvg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"/onload=alert(1)>
+    <scr<script></script>ipt>alert(1)</scr<script></script>ipt>
+    <style>body{background:url(javascript:alert(1))}</style>
+    <animate attributeName="x" from="0" to="10"/>
+    <use xlink:href="#DejaVuSans-41" x="0" y="0"/>
+    <use href="https://evil.example/a.svg#x"/>
+    <a href=javascript:alert(2)><rect width="10" height="10"/></a>
+  </svg>`;
+  const clean = sanitizeSvgForRender(evilSvg);
+  assert.equal(/script|onload|javascript:|<style|<animate|evil\.example/i.test(clean), false, 'All XSS vectors must be stripped');
+  assert.ok(clean.includes('#DejaVuSans-41'), 'Internal STIX #id <use> references must be preserved');
+
+  // Prototype pollution & unrouted self-loop & DoS bounds in validateSpec
+  const protoSpec = JSON.parse('{"title":"Proto","venue":"cvpr","palette":{"__proto__":{"polluted":true}},"nodes":[{"id":"a","kind":"tensor-3d","x":10,"y":10,"w":40,"h":40}],"edges":[]}');
+  const protoRes = validateSpec(protoSpec);
+  assert.equal(protoRes.ok, false);
+  assert.equal(({}).polluted, undefined);
+
+  const selfLoopRes = validateSpec({
+    title: 'Self Loop',
+    nodes: [{ id: 'a', kind: 'tensor-3d', x: 10, y: 10, w: 40, h: 40 }],
+    edges: [{ id: 'e1', from: 'a', to: 'a' }],
+  });
+  assert.equal(selfLoopRes.ok, false);
+
+  const badEnumRes = validateSpec({
+    title: 'Bad Enums',
+    nodes: [
+      { id: 'a', kind: 'tensor-3d', x: 10, y: 10, w: 40, h: 40 },
+      { id: 'b', kind: 'tensor-3d', x: 80, y: 10, w: 40, h: 40 },
+    ],
+    edges: [{ id: 'e1', from: 'a', to: 'b', route: 'wavy-bogus', fromPort: 'diagonal' }],
+  });
+  assert.equal(badEnumRes.ok, false);
+
+  // Venue-inherited printWidthMm (theory -> 140mm, not hardcoded 183mm)
+  const theoryValid = validateSpec({
+    title: 'Venue Default Width',
+    venue: 'theory',
+    nodes: [{ id: 'a', kind: 'tensor-3d', x: 10, y: 10, w: 40, h: 40 }],
+    edges: [],
+  });
+  assert.equal(theoryValid.ok, true);
+  assert.equal(theoryValid.normalized.canvas.printWidthMm, 140);
+
+  // Academic benchmark names allowed, multi-leak /g counted
+  const benchAudit = auditSpec({
+    title: 'Benchmark Names',
+    nodes: [
+      { id: 'n1', kind: 'tensor-3d', label: 'ResNet_50 on ImageNet_1k', x: 20, y: 20, w: 120, h: 60 },
+      { id: 'n2', kind: 'vector-projection', label: 'Projection', x: 160, y: 20, w: 120, h: 60 },
+    ],
+    edges: [{ id: 'e1', from: 'n1', to: 'n2' }],
+  }, { skipRasterSquint: true, disablePythonMath: true });
+  assert.equal(benchAudit.checks.find((c) => c.id === 'ZERO_CODE_LEAK').status, 'PASS');
+
+  // ZIP uses STORE (method 0) for PNG and rejects drive/backslash/traversal names
+  const pngBytes = Buffer.from(TINY_PNG_DATA_URI.split(',')[1], 'base64');
+  const zBuf = buildZipBuffer([
+    { name: 'media/a.png', data: pngBytes },
+    { name: 'doc.xml', data: '<xml/>' },
+  ]);
+  assert.equal(zBuf.readUInt16LE(8), 0, 'PNG entry must use STORE compression (method 0)');
+  assert.throws(() => buildZipBuffer([{ name: 'C:evil.txt', data: 'x' }]));
+  assert.throws(() => buildZipBuffer([{ name: 'a\\b.txt', data: 'x' }]));
+
+  // PPTX blocks raw image/webp direct embed
+  const webpScene = compileScene({
+    title: 'WebP Reject',
+    nodes: [{
+      id: 'img1', kind: 'image-slot', x: 10, y: 10, w: 80, h: 80,
+      props: { src: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=' },
+    }],
+    edges: [],
+  });
+  assert.throws(() => exportPptxBuffer(webpScene, { disablePythonMath: true, disablePythonProcedural: true }), /webp/i);
+});
+
+test('v0.5.1 primitive, layout, and exporter regressions: formula recursion, non-slant ortho, narrow boxes, and PPTX/SVG parity', () => {
+  // Formula recursive \hat/\frac and prototype safety
+  const hatRuns = parseTexToRuns('\\hat{\\theta} + \\frac{a+b}{c+d}');
+  const hatText = hatRuns.map((r) => r.text).join('');
+  assert.ok(hatText.includes('\u03b8\u0302'), `Expected theta-hat, got: ${hatText}`);
+  assert.ok(hatText.includes('(a+b) / (c+d)'), `Expected parenthesized fraction, got: ${hatText}`);
+  assert.doesNotThrow(() => parseTexToRuns('\\constructor \\toString'));
+
+  // Non-overlapping vertical nodes must NOT snap arrow off border
+  const snapScene = compileScene({
+    title: 'No Off-Border Snap',
+    nodes: [
+      { id: 'a', kind: 'tensor-3d', x: 20, y: 20, w: 60, h: 40 },
+      { id: 'b', kind: 'tensor-3d', x: 140, y: 62, w: 60, h: 40 },
+    ],
+    edges: [{ id: 'e1', from: 'a', to: 'b', route: 'straight' }],
+  });
+  const e1 = snapScene.edges[0];
+  assert.ok(e1.points[0][1] >= 20 && e1.points[0][1] <= 60, 'Source anchor Y must stay within source node');
+  assert.ok(e1.points[e1.points.length - 1][1] >= 62 && e1.points[e1.points.length - 1][1] <= 102, 'Target anchor Y must stay within target node');
+
+  // Short orthogonal segment must NOT produce diagonal slant; round2(-0) === 0
+  const orthoCmds = roundedOrthoPathCmds([[0, 0], [50, 0], [50, 0.5], [100, 0.5]], 6);
+  assert.ok(orthoCmds.some((c) => c.op === 'L' && c.x === 50 && c.y === 0), 'Short ortho corner must emit exact orthogonal L point');
+  assert.equal(Object.is(round2(-0.0001), 0), true, 'round2 must normalize -0 to +0');
+
+  // Narrow primitives: loss-landscape non-white theta*, fourier narrow non-reversed arrow, graph-message positive radii, iso-stack group cap
+  const primScene = compileScene({
+    title: 'Narrow Primitive Stress',
+    venue: 'systems',
+    panels: [{ id: 'lane1', badge: '1', label: 'Lane', x: 8, y: 8, w: 500, h: 160, style: 'systems-lane' }],
+    nodes: [
+      { id: 'll', kind: 'loss-landscape', x: 20, y: 30, w: 90, h: 70 },
+      { id: 'ft', kind: 'fourier-transform', x: 120, y: 30, w: 72, h: 60 },
+      { id: 'gm', kind: 'graph-message', x: 200, y: 30, w: 28, h: 24 },
+      { id: 'gs', kind: 'gate-shield', label: 'Strict Gate', x: 240, y: 30, w: 90, h: 56 },
+      { id: 'tb', kind: 'tool-belt', x: 340, y: 30, w: 120, h: 48, props: { tools: ['Read', 'Write', 'Lint', 'Test', 'Build', 'Deploy'] } },
+      { id: 'iso', kind: 'iso-stack', x: 20, y: 108, w: 90, h: 50, props: { groups: Array.from({ length: 100 }, () => ({ count: 5, role: 'primary' })) } },
+    ],
+    edges: [{ id: 'e1', from: 'll', to: 'ft', dash: 'dot', haloGap: true }],
+  });
+  const llNode = primScene.nodes.find((n) => n.id === 'll');
+  const thetaCmd = llNode.commands.find((c) => c.type === 'text' && String(c.text || '').includes('\u03b8'));
+  assert.ok(thetaCmd && thetaCmd.fill.toUpperCase() !== '#FFFFFF', 'loss-landscape theta* must not be invisible white');
+  const gmNode = primScene.nodes.find((n) => n.id === 'gm');
+  for (const c of gmNode.commands) {
+    if (c.type === 'ellipse') {
+      assert.ok(c.rx >= 1 && c.ry >= 1, 'graph-message ellipse radii must be positive');
+    }
+  }
+  assert.ok(primScene.nodes.find((n) => n.id === 'iso').commands.length <= 320, 'iso-stack groups must be capped');
+  assert.equal(primScene.edges[0].haloColor, '#FAF9F6', 'Edge inside systems-lane must sample lane background for haloColor');
+
+  // SVG idPrefix & PPTX <a:ea>, prstDash=sysDot, haloGap backing stroke
+  const svgStr = exportSvg(primScene, { disablePythonMath: true, disablePythonProcedural: true });
+  assert.ok(/id="ff[0-9a-f]{6}-/.test(svgStr) || !svgStr.includes('<linearGradient'), 'SVG defs must carry deterministic idPrefix');
+  const pptxZip = readZipEntries(exportPptxBuffer(primScene, { disablePythonMath: true, disablePythonProcedural: true }));
+  const slideXml = pptxZip.get('ppt/slides/slide1.xml').toString('utf8');
+  assert.ok(slideXml.includes('prstDash val="sysDot"'), 'PPTX must map dot dash to sysDot');
+  assert.ok(!slideXml.includes('<a:ea typeface=""/>'), 'PPTX must populate <a:ea typeface>');
+});
+
+test('v0.5.1 CLI, Red-Pen accuracy, and single-process Python batching', () => {
+  // Dynamic version from package.json & unknown flag rejection
+  const pkg = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'package.json'), 'utf8'));
+  const docRun = spawnSync(process.execPath, [CLI_PATH, 'doctor', '--json'], { shell: false, windowsHide: true, encoding: 'utf8' });
+  assert.equal(docRun.status, 0);
+  assert.equal(JSON.parse(docRun.stdout).version, pkg.version);
+
+  const badFlagRun = spawnSync(process.execPath, [CLI_PATH, 'doctor', '--strcit'], { shell: false, windowsHide: true, encoding: 'utf8' });
+  assert.notEqual(badFlagRun.status, 0, 'CLI must reject unknown --strcit typo flag');
+
+  // Red-Pen: small 2-node graph plain-box guard + deterministic hue clustering order + <defs> rect exclusion
+  const smallSpec = {
+    title: 'Small Two Node',
+    nodes: [
+      { id: 'n1', kind: 'plain-box', label: 'Input', x: 20, y: 20, w: 90, h: 50 },
+      { id: 'n2', kind: 'vector-projection', label: 'Project', x: 140, y: 20, w: 120, h: 60 },
+    ],
+    edges: [{ id: 'e1', from: 'n1', to: 'n2' }],
+  };
+  const smallAudit = auditSpec(smallSpec, { skipRasterSquint: true, disablePythonMath: true });
+  assert.notEqual(smallAudit.checks.find((c) => c.id === 'BOX_ITIS').status, 'FAIL');
+
+  const tmpDir = fs.mkdtempSync(path.join(process.env.TEMP || process.env.TMP || os.tmpdir(), 'ff-v51-ext-'));
+  const defsSvgPath = path.join(tmpDir, 'defs-rects.svg');
+  fs.writeFileSync(defsSvgPath, `<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+    <defs><clipPath id="c1">${'<rect x="0" y="0" width="10" height="10"/>'.repeat(40)}</clipPath></defs>
+    <rect x="10" y="10" width="80" height="40" fill="#EDF4FA" stroke="#2B5B84"/>
+  </svg>`, 'utf8');
+  const extAudit = auditExternalFile(defsSvgPath, { skipRasterSquint: true });
+  assert.notEqual(extAudit.checks.find((c) => c.id === 'BOX_ITIS').status, 'FAIL', 'External SVG <defs> rects must not trigger BOX_ITIS');
+
+  // Single-process Python batch op (when Python available)
+  const batchRes = runPyBatch([
+    { id: 'm1', cmd: 'mathtext', payload: { includePng: false, items: [{ id: 'eq1', tex: '\\alpha + \\beta', fontSize: 11, color: '#111827' }] } },
+  ]);
+  if (batchRes && batchRes.ok) {
+    assert.equal(batchRes.results.m1.ok, true);
+    assert.equal(batchRes.results.m1.results.eq1.ok, true);
+    assert.equal(Boolean(batchRes.results.m1.results.eq1.pngBase64), false, 'includePng:false must skip rendering STIX PNG');
+  }
+});
+
+test('v0.5.1 red-team round-2 regressions: PDF single-trim & dash names, SVG namespaced/entity XSS, spec non-string guards, empty sub run, narrow heatmap, ZIP STORE mismatch', () => {
+  // 1. Namespaced tags, XML stylesheet PI, DOCTYPE, unclosed script/style, spaced self-closing <use / >, namespaced s:href, entity/CSS-escape url(), xml:base
+  const advSvg = `<?xml-stylesheet type="text/xsl" href="https://evil.test/xss.xsl"?>
+<!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
+<svg xmlns="http://www.w3.org/2000/svg" xml:base="https://evil.test/">
+  <s:script>alert(1)</s:script>
+  <s:foreignObject><div/></s:foreignObject>
+  <object data="https://evil.test/x.html"></object>
+  <use s:href="https://evil.test#bad"/>
+  <use href="https://evil.test#x" / ><rect id="keep" style="background:url&lpar;https://evil.test/a&rpar;;color:\\75 rl(https://evil.test/b)"/>
+  <use xlink:href="#STIXGeneral-41" x="0" y="0"/>
+  <script type="text/javascript">alert(99)`;
+  const advClean = sanitizeSvgForRender(advSvg);
+  assert.equal(/xml-stylesheet|DOCTYPE|ENTITY|alert|foreignObject|object|evil\.test|xml:base/i.test(advClean), false, `Sanitizer leaked vector: ${advClean}`);
+  assert.ok(advClean.includes('id="keep"'), 'Spaced self-closing external <use / > must not swallow following SVG');
+  assert.ok(advClean.includes('#STIXGeneral-41'), 'Internal STIX #id <use> must remain intact');
+
+  // 2. validateSpec must return ok:false (never throw TypeError) on non-string palette color, null legend item, bad footerFormula
+  const badPalette = validateSpec({
+    title: 'Bad Palette Type',
+    palette: { primary: { color: 123 } },
+    nodes: [{ id: 'a', kind: 'tensor-3d', x: 10, y: 10, w: 40, h: 40 }],
+    edges: [],
+  });
+  assert.equal(badPalette.ok, false);
+
+  const badLegend = validateSpec({
+    title: 'Null Legend',
+    legend: [null],
+    nodes: [{ id: 'a', kind: 'tensor-3d', x: 10, y: 10, w: 40, h: 40 }],
+    edges: [],
+  });
+  assert.equal(badLegend.ok, false);
+
+  const badFooter = validateSpec({
+    title: 'Bad Footer',
+    footerFormula: { x: 10, y: 10 },
+    nodes: [{ id: 'a', kind: 'tensor-3d', x: 10, y: 10, w: 40, h: 40 }],
+    edges: [],
+  });
+  assert.equal(badFooter.ok, false);
+
+  // 3. renderRunsTspan ignores empty sub/sup run without shifting following text; formula.mjs maps \quad to space
+  const emptySubScene = compileScene({
+    title: 'Empty Sub Run',
+    nodes: [{
+      id: 'hs', kind: 'heatmap-strip', x: 20, y: 20, w: 80, h: 32,
+      props: { orientation: 'horizontal', labelRuns: [{ text: 'x' }, { text: '', sub: true }, { text: 'y' }] },
+    }],
+    edges: [],
+  });
+  const emptySubSvg = exportSvg(emptySubScene, { disablePythonMath: true, disablePythonProcedural: true });
+  assert.equal(emptySubSvg.includes('dy="-'), false, 'Empty sub run must not emit unbalanced negative dy shift');
+
+  const quadText = parseTexToRuns('a,\\quad b\\qquad c').map((r) => r.text).join('');
+  assert.equal(quadText.includes('quad'), false, `\\quad must become whitespace, got: ${quadText}`);
+
+  // 4. attention-heatmap in narrow 30x30 box emits only positive rect widths/heights
+  const narrowAttn = compileScene({
+    title: 'Narrow Attn',
+    nodes: [{ id: 'at', kind: 'attention-heatmap', label: 'Attn', sublabel: 'QKt', x: 10, y: 10, w: 30, h: 30 }],
+    edges: [],
+  });
+  for (const c of narrowAttn.nodes[0].commands) {
+    if (c.type === 'rect') {
+      assert.ok(c.w > 0 && c.h > 0, `attention-heatmap rect must have positive dims, got ${c.w}x${c.h}`);
+    }
+  }
+
+  // 5. ZIP STORE entry with mismatched compSize vs uncompSize must be rejected
+  const pngBytes = Buffer.from(TINY_PNG_DATA_URI.split(',')[1], 'base64');
+  const zMut = Buffer.from(buildZipBuffer([{ name: 'a.png', data: pngBytes }]));
+  const cdOffset = zMut.readUInt32LE(zMut.length - 6);
+  zMut.writeUInt32LE(999, cdOffset + 24); // tamper central-dir uncompSize
+  assert.throws(() => readZipEntries(zMut), /size mismatch/i);
+
+  // 6. Matplotlib PDF single-trim alignment (no 4.2pt double-trim gap) + solid/dot linestyle mapping
+  const pdfScene = compileScene({
+    title: 'PDF Single Trim Check',
+    canvas: { width: 320, height: 180 },
+    nodes: [
+      { id: 'n1', kind: 'tensor-3d', x: 20, y: 40, w: 80, h: 40 },
+      { id: 'n2', kind: 'tensor-3d', x: 200, y: 40, w: 80, h: 40 },
+    ],
+    edges: [
+      { id: 'e_solid', from: 'n1', to: 'n2', route: 'straight', dash: 'solid', arrowEnd: true },
+    ],
+  });
+  const pdfTmp = fs.mkdtempSync(path.join(process.env.TEMP || process.env.TMP || os.tmpdir(), 'ff-v51-pdf-'));
+  const pdfPath = path.join(pdfTmp, 'single-trim.pdf');
+  const pdfSvg = exportSvg(pdfScene, { disablePythonMath: true, disablePythonProcedural: true });
+  const pdfOut = exportPdf(pdfScene, pdfSvg, pdfPath, { preferMatplotlib: true, disablePythonProcedural: true });
+  if (pdfOut && pdfOut.ok && pdfOut.engine === 'matplotlib-vector-pdf') {
+    const rawPdf = fs.readFileSync(pdfPath);
+    // Inflate FlateDecode streams inside the matplotlib PDF to inspect exact line endpoint & dash state
+    let inflatedText = '';
+    let searchPos = 0;
+    while (true) {
+      const sIdx = rawPdf.indexOf(Buffer.from('stream'), searchPos);
+      if (sIdx === -1) break;
+      let start = sIdx + 6;
+      if (rawPdf[start] === 0x0d && rawPdf[start + 1] === 0x0a) start += 2;
+      else if (rawPdf[start] === 0x0a) start += 1;
+      const eIdx = rawPdf.indexOf(Buffer.from('endstream'), start);
+      if (eIdx === -1) break;
+      searchPos = eIdx + 9;
+      try {
+        inflatedText += zlib.inflateSync(rawPdf.subarray(start, eIdx)).toString('latin1') + '\n';
+      } catch {
+        // Non-flate stream
+      }
+    }
+    // Straight horizontal edge n1(x=100) -> n2(x=200) must end at ~195.8 (single 4.2pt trim), NOT ~191.6 (double 8.4pt trim)
+    assert.ok(inflatedText.includes('195.8 '), 'Matplotlib PDF edge must trim once (~195.8), not double-trim');
+    assert.equal(inflatedText.includes('191.6 '), false, 'Matplotlib PDF edge must NOT double-trim to 191.6');
+    assert.equal(inflatedText.includes('[ 3.404'), false, 'dash:"solid" must not emit dashed PDF stroke');
   }
 });

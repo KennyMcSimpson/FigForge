@@ -87,9 +87,19 @@ export function hydrateProceduralAssets(scene, options = {}) {
   return assets;
 }
 
-function createDefsCollector(forPdf = false) {
+const ARROW_HEAD_LEN = 5.8;
+const ARROW_HEAD_HALF_W = 2.25;
+
+function arrowShortenBase(strokeWidth) {
+  const sw = Number.isFinite(Number(strokeWidth)) && Number(strokeWidth) > 0 ? Number(strokeWidth) : 1;
+  return Math.max(ARROW_HEAD_LEN * 0.72, ARROW_HEAD_LEN * 0.5 + sw * 0.5);
+}
+
+function createDefsCollector(forPdf = false, idPrefix = 'ff-') {
   const gradMap = new Map();
   const clipMap = new Map();
+  const shadowSmId = `${idPrefix}shadow-sm`;
+  const shadowMdId = `${idPrefix}shadow-md`;
   let usedSmShadow = false;
   let usedMdShadow = false;
 
@@ -100,7 +110,7 @@ function createDefsCollector(forPdf = false) {
       const dir = gradFill.dir || 'v';
       const key = `${gradFill.from}|${gradFill.to}|${dir}`;
       if (!gradMap.has(key)) {
-        const id = `ff-grad-${hashString(key).toString(36)}`;
+        const id = `${idPrefix}grad-${hashString(key).toString(36)}`;
         let coords = 'x1="0%" y1="0%" x2="0%" y2="100%"';
         if (dir === 'h') coords = 'x1="0%" y1="0%" x2="100%" y2="0%"';
         else if (dir === 'diag') coords = 'x1="0%" y1="0%" x2="100%" y2="100%"';
@@ -117,7 +127,7 @@ function createDefsCollector(forPdf = false) {
     registerClipRect(x, y, w, h, rx) {
       const key = `${round2(x)}|${round2(y)}|${round2(w)}|${round2(h)}|${round2(rx)}`;
       if (!clipMap.has(key)) {
-        const id = `ff-clip-${hashString(key).toString(36)}`;
+        const id = `${idPrefix}clip-${hashString(key).toString(36)}`;
         clipMap.set(key, {
           id,
           xml: `    <clipPath id="${id}"><rect x="${round2(x)}" y="${round2(y)}" width="${round2(w)}" height="${round2(h)}" rx="${round2(rx)}" ry="${round2(rx)}"/></clipPath>`,
@@ -129,11 +139,11 @@ function createDefsCollector(forPdf = false) {
       if (forPdf) return null;
       if (level === 'md') {
         usedMdShadow = true;
-        return 'url(#ff-shadow-md)';
+        return `url(#${shadowMdId})`;
       }
       if (level === 'sm' || level === true) {
         usedSmShadow = true;
-        return 'url(#ff-shadow-sm)';
+        return `url(#${shadowSmId})`;
       }
       return null;
     },
@@ -141,12 +151,12 @@ function createDefsCollector(forPdf = false) {
       const items = [];
       if (!forPdf && usedSmShadow) {
         items.push(
-          '    <filter id="ff-shadow-sm" x="-12%" y="-12%" width="128%" height="136%"><feDropShadow dx="0" dy="1.4" stdDeviation="2.2" flood-color="#0F172A" flood-opacity="0.065"/></filter>',
+          `    <filter id="${shadowSmId}" x="-12%" y="-12%" width="128%" height="136%"><feDropShadow dx="0" dy="1.4" stdDeviation="2.2" flood-color="#0F172A" flood-opacity="0.065"/></filter>`,
         );
       }
       if (!forPdf && usedMdShadow) {
         items.push(
-          '    <filter id="ff-shadow-md" x="-14%" y="-14%" width="132%" height="142%"><feDropShadow dx="0" dy="2.8" stdDeviation="4.4" flood-color="#0F172A" flood-opacity="0.085"/></filter>',
+          `    <filter id="${shadowMdId}" x="-14%" y="-14%" width="132%" height="142%"><feDropShadow dx="0" dy="2.8" stdDeviation="4.4" flood-color="#0F172A" flood-opacity="0.085"/></filter>`,
         );
       }
       for (const g of gradMap.values()) items.push(g.xml);
@@ -158,22 +168,38 @@ function createDefsCollector(forPdf = false) {
 }
 
 function renderRunsTspan(runs, baseFontSize) {
-  return (runs || [])
-    .filter((r) => r && typeof r === 'object')
-    .map((r) => {
-      const attrs = [];
-      if (r.italic) attrs.push('font-style="italic"');
-      if (r.bold) attrs.push('font-weight="bold"');
-      if (r.sub) {
-        attrs.push(`font-size="${round2(baseFontSize * 0.72)}"`);
-        attrs.push('baseline-shift="sub"');
-      } else if (r.sup) {
-        attrs.push(`font-size="${round2(baseFontSize * 0.72)}"`);
-        attrs.push('baseline-shift="super"');
-      }
-      return `<tspan${attrs.length ? ' ' + attrs.join(' ') : ''}>${escXml(String(r.text ?? ''))}</tspan>`;
-    })
-    .join('');
+  const fs = Number.isFinite(Number(baseFontSize)) && Number(baseFontSize) > 0 ? Number(baseFontSize) : 10;
+  let currentDy = 0;
+  const parts = [];
+  for (const r of (runs || [])) {
+    if (!r || typeof r !== 'object') continue;
+    const textVal = String(r.text ?? '');
+    if (!textVal) continue;
+    const attrs = [];
+    if (r.italic) attrs.push('font-style="italic"');
+    if (r.bold) attrs.push('font-weight="bold"');
+
+    // Use unitless SVG user-space dy offsets so shifts stay exact across browsers,
+    // Illustrator, Figma, and Typst without 0.72em vs 1em base-size drift.
+    let targetDy = 0;
+    if (r.sub) {
+      attrs.push('font-size="0.72em"');
+      targetDy = round2(fs * 0.22);
+    } else if (r.sup) {
+      attrs.push('font-size="0.72em"');
+      targetDy = round2(-fs * 0.35);
+    }
+    const deltaDy = round2(targetDy - currentDy);
+    if (deltaDy !== 0) {
+      attrs.push(`dy="${deltaDy}"`);
+      currentDy = targetDy;
+    }
+    parts.push(`<tspan${attrs.length ? ' ' + attrs.join(' ') : ''}>${escXml(String(r.text ?? ''))}</tspan>`);
+  }
+  if (currentDy !== 0) {
+    parts.push(`<tspan dy="${round2(-currentDy)}"></tspan>`);
+  }
+  return parts.join('');
 }
 
 function resolveFill(cmd, defs) {
@@ -293,13 +319,13 @@ function renderCommandSvg(cmd, theme, mathAssets, proceduralAssets, defs, seedSa
 
       if (cmd.arrowEnd) {
         const len = Math.hypot(cmd.x2 - cmd.x1, cmd.y2 - cmd.y1) || 1;
-        const shorten = Math.min(5.2, len * 0.25);
+        const shorten = Math.min(arrowShortenBase(sw), len * 0.35);
         endX = cmd.x2 - ((cmd.x2 - cmd.x1) / len) * shorten;
         endY = cmd.y2 - ((cmd.y2 - cmd.y1) / len) * shorten;
       }
       if (cmd.arrowStart) {
         const len = Math.hypot(cmd.x2 - cmd.x1, cmd.y2 - cmd.y1) || 1;
-        const shorten = Math.min(5.2, len * 0.25);
+        const shorten = Math.min(arrowShortenBase(sw), len * 0.35);
         startX = cmd.x1 + ((cmd.x2 - cmd.x1) / len) * shorten;
         startY = cmd.y1 + ((cmd.y2 - cmd.y1) / len) * shorten;
       }
@@ -312,12 +338,12 @@ function renderCommandSvg(cmd, theme, mathAssets, proceduralAssets, defs, seedSa
       }
 
       if (cmd.arrowEnd) {
-        const poly = arrowHeadPolygon(cmd.x2, cmd.y2, cmd.x1, cmd.y1, 5.6, 2.2);
+        const poly = arrowHeadPolygon(cmd.x2, cmd.y2, cmd.x1, cmd.y1, ARROW_HEAD_LEN, ARROW_HEAD_HALF_W);
         const ptStr = poly.map(([px, py]) => `${px},${py}`).join(' ');
         pieces.push(`<polygon points="${ptStr}" fill="${escXml(stroke)}" stroke="none"${opacityAttr}/>`);
       }
       if (cmd.arrowStart) {
-        const poly = arrowHeadPolygon(cmd.x1, cmd.y1, cmd.x2, cmd.y2, 5.6, 2.2);
+        const poly = arrowHeadPolygon(cmd.x1, cmd.y1, cmd.x2, cmd.y2, ARROW_HEAD_LEN, ARROW_HEAD_HALF_W);
         const ptStr = poly.map(([px, py]) => `${px},${py}`).join(' ');
         pieces.push(`<polygon points="${ptStr}" fill="${escXml(stroke)}" stroke="none"${opacityAttr}/>`);
       }
@@ -326,7 +352,8 @@ function renderCommandSvg(cmd, theme, mathAssets, proceduralAssets, defs, seedSa
 
     case 'text': {
       const anchorMap = { start: 'start', left: 'start', center: 'middle', middle: 'middle', end: 'end', right: 'end' };
-      const anchor = anchorMap[cmd.align || 'start'] || 'start';
+      const alignKey = cmd.align || 'start';
+      const anchor = Object.hasOwn(anchorMap, alignKey) ? anchorMap[alignKey] : 'start';
       const family = cmd.fontFamily || theme.style.fontFamily;
       const fs = round2(cmd.fontSize ?? 9.5);
       const fw = cmd.fontWeight ? ` font-weight="${escXml(cmd.fontWeight)}"` : '';
@@ -353,10 +380,12 @@ function renderCommandSvg(cmd, theme, mathAssets, proceduralAssets, defs, seedSa
         if (cmd.align === 'center') dx = cmd.x + (cmd.w - dispW) / 2;
         else if (cmd.align === 'right' || cmd.align === 'end') dx = cmd.x + cmd.w - dispW;
         const dy = cmd.y + (cmd.h - dispH) / 2;
-        return `<g id="math-${escXml(cmd.id)}" data-tex="${escXml(cmd.tex)}"><svg x="${round2(dx)}" y="${round2(dy)}" width="${dispW}" height="${dispH}" viewBox="${vb.join(' ')}">${sanitizeSvgForRender(asset.innerSvg)}</svg></g>`;
+        const vbStr = vb.map((v) => round2(v)).join(' ');
+        return `<g id="math-${escXml(cmd.id)}" data-tex="${escXml(cmd.tex)}"><svg x="${round2(dx)}" y="${round2(dy)}" width="${dispW}" height="${dispH}" viewBox="${vbStr}">${sanitizeSvgForRender(asset.innerSvg)}</svg></g>`;
       }
       const anchorMap = { start: 'start', left: 'start', center: 'middle', right: 'end', end: 'end' };
-      const anchor = anchorMap[cmd.align || 'left'] || 'start';
+      const alignKey = cmd.align || 'left';
+      const anchor = Object.hasOwn(anchorMap, alignKey) ? anchorMap[alignKey] : 'start';
       const tx = cmd.align === 'center' ? cmd.x + cmd.w / 2 : (cmd.align === 'right' || cmd.align === 'end') ? cmd.x + cmd.w : cmd.x;
       const ty = cmd.y + cmd.h / 2 + (cmd.fontSize || 10.5) * 0.32;
       const content = Array.isArray(cmd.runs) && cmd.runs.length > 0
@@ -427,6 +456,8 @@ function renderEdgeSvg(edge, theme) {
   if (pts.length < 2) return '';
   const roughness = theme.style.roughness || 0;
   const dashAttr = edge.dash ? ` stroke-dasharray="${escXml(edge.dash)}"` : '';
+  const haloColor = edge.haloColor || theme.canvas;
+  const shortenBase = arrowShortenBase(edge.strokeWidth);
   const lines = [];
 
   // Determine exact arrow tangent endpoints before shortening
@@ -442,18 +473,18 @@ function renderEdgeSvg(edge, theme) {
     if (edge.arrowEnd) {
       const refX = last.op === 'C' ? last.x2 : last.op === 'Q' ? last.cx : prev.x;
       const refY = last.op === 'C' ? last.y2 : last.op === 'Q' ? last.cy : prev.y;
-      endArrowPoly = arrowHeadPolygon(last.x, last.y, refX, refY, 5.8, 2.25);
+      endArrowPoly = arrowHeadPolygon(last.x, last.y, refX, refY, ARROW_HEAD_LEN, ARROW_HEAD_HALF_W);
     }
     if (edge.arrowStart) {
       const refX = second.op === 'C' ? second.x1 : second.op === 'Q' ? second.cx : second.x;
       const refY = second.op === 'C' ? second.y1 : second.op === 'Q' ? second.cy : second.y;
-      startArrowPoly = arrowHeadPolygon(first.x, first.y, refX, refY, 5.8, 2.25);
+      startArrowPoly = arrowHeadPolygon(first.x, first.y, refX, refY, ARROW_HEAD_LEN, ARROW_HEAD_HALF_W);
     }
 
-    const trimmed = trimPathCmdsEndpoints(edge.pathCmds, edge.arrowStart ? 4.2 : 0, edge.arrowEnd ? 4.2 : 0);
+    const trimmed = trimPathCmdsEndpoints(edge.pathCmds, edge.arrowStart ? shortenBase : 0, edge.arrowEnd ? shortenBase : 0);
     const d = pathCmdsToSvgD(trimmed);
     if (edge.haloGap) {
-      lines.push(`<path d="${d}" fill="none" stroke="${escXml(theme.canvas)}" stroke-width="${round2(edge.strokeWidth + 3.2)}" stroke-linecap="round" stroke-linejoin="round"/>`);
+      lines.push(`<path d="${d}" fill="none" stroke="${escXml(haloColor)}" stroke-width="${round2(edge.strokeWidth + 3.2)}" stroke-linecap="round" stroke-linejoin="round"/>`);
     }
     lines.push(`<path d="${d}" fill="none" stroke="${escXml(edge.stroke)}" stroke-width="${round2(edge.strokeWidth)}"${dashAttr} stroke-linecap="round" stroke-linejoin="round"/>`);
   } else {
@@ -463,9 +494,9 @@ function renderEdgeSvg(edge, theme) {
     if (edge.arrowEnd) {
       const pPrev = adjusted[lastIdx - 1];
       const pTip = adjusted[lastIdx];
-      endArrowPoly = arrowHeadPolygon(pTip[0], pTip[1], pPrev[0], pPrev[1], 5.8, 2.25);
+      endArrowPoly = arrowHeadPolygon(pTip[0], pTip[1], pPrev[0], pPrev[1], ARROW_HEAD_LEN, ARROW_HEAD_HALF_W);
       const len = Math.hypot(pTip[0] - pPrev[0], pTip[1] - pPrev[1]) || 1;
-      const shrink = Math.min(4.2, len * 0.35);
+      const shrink = Math.min(shortenBase, len * 0.35);
       adjusted[lastIdx] = [
         round2(pTip[0] - ((pTip[0] - pPrev[0]) / len) * shrink),
         round2(pTip[1] - ((pTip[1] - pPrev[1]) / len) * shrink),
@@ -474,9 +505,9 @@ function renderEdgeSvg(edge, theme) {
     if (edge.arrowStart) {
       const pStart = adjusted[0];
       const pNext = adjusted[1];
-      startArrowPoly = arrowHeadPolygon(pStart[0], pStart[1], pNext[0], pNext[1], 5.8, 2.25);
+      startArrowPoly = arrowHeadPolygon(pStart[0], pStart[1], pNext[0], pNext[1], ARROW_HEAD_LEN, ARROW_HEAD_HALF_W);
       const len = Math.hypot(pNext[0] - pStart[0], pNext[1] - pStart[1]) || 1;
-      const shrink = Math.min(4.2, len * 0.35);
+      const shrink = Math.min(shortenBase, len * 0.35);
       adjusted[0] = [
         round2(pStart[0] + ((pNext[0] - pStart[0]) / len) * shrink),
         round2(pStart[1] + ((pNext[1] - pStart[1]) / len) * shrink),
@@ -498,13 +529,13 @@ function renderEdgeSvg(edge, theme) {
       }
       const d = pointsToSvgPath(wobbled);
       if (edge.haloGap) {
-        lines.push(`<path d="${d}" fill="none" stroke="${escXml(theme.canvas)}" stroke-width="${round2(edge.strokeWidth + 3.2)}" stroke-linecap="round" stroke-linejoin="round"/>`);
+        lines.push(`<path d="${d}" fill="none" stroke="${escXml(haloColor)}" stroke-width="${round2(edge.strokeWidth + 3.2)}" stroke-linecap="round" stroke-linejoin="round"/>`);
       }
       lines.push(`<path d="${d}" fill="none" stroke="${escXml(edge.stroke)}" stroke-width="${round2(edge.strokeWidth)}"${dashAttr} stroke-linecap="round" stroke-linejoin="round"/>`);
     } else {
       const ptStr = adjusted.map(([px, py]) => `${round2(px)},${round2(py)}`).join(' ');
       if (edge.haloGap) {
-        lines.push(`<polyline points="${ptStr}" fill="none" stroke="${escXml(theme.canvas)}" stroke-width="${round2(edge.strokeWidth + 3.2)}" stroke-linecap="round" stroke-linejoin="round"/>`);
+        lines.push(`<polyline points="${ptStr}" fill="none" stroke="${escXml(haloColor)}" stroke-width="${round2(edge.strokeWidth + 3.2)}" stroke-linecap="round" stroke-linejoin="round"/>`);
       }
       lines.push(`<polyline points="${ptStr}" fill="none" stroke="${escXml(edge.stroke)}" stroke-width="${round2(edge.strokeWidth)}"${dashAttr} stroke-linecap="round" stroke-linejoin="round"/>`);
     }
@@ -522,7 +553,7 @@ function renderEdgeSvg(edge, theme) {
     const pill = edge.labelPill;
     if (pill) {
       lines.push(
-        `<rect x="${pill.x}" y="${pill.y}" width="${pill.w}" height="${pill.h}" rx="${pill.rx}" ry="${pill.rx}" fill="${escXml(pill.fill)}" stroke="${escXml(pill.stroke)}" stroke-width="${pill.strokeWidth}" opacity="${pill.opacity}"/>`,
+        `<rect x="${round2(pill.x)}" y="${round2(pill.y)}" width="${round2(pill.w)}" height="${round2(pill.h)}" rx="${round2(pill.rx)}" ry="${round2(pill.rx)}" fill="${escXml(pill.fill)}" stroke="${escXml(pill.stroke)}" stroke-width="${round2(pill.strokeWidth)}" opacity="${round2(clamp(pill.opacity, 0, 1, 1))}"/>`,
       );
       lines.push(
         `<text x="${round2(edge.labelPos.x)}" y="${round2(edge.labelPos.y)}" font-family="${escXml(theme.style.fontFamily)}" font-size="${round2(pill.fontSize)}" font-style="italic" text-anchor="middle" fill="${escXml(pill.textColor)}">${escXml(edge.label)}</text>`,
@@ -545,7 +576,17 @@ export function exportSvg(scene, options = {}) {
   const proceduralAssets = hydrateProceduralAssets(scene, options);
   const { width, height } = scene.canvas;
   const theme = scene.theme;
-  const defs = createDefsCollector(Boolean(options.forPdf));
+  const idSeed = JSON.stringify({
+    title: scene.spec.title,
+    w: width,
+    h: height,
+    canvas: theme.canvas,
+    panels: scene.panels.map((p) => p.id),
+    nodes: scene.nodes.map((n) => [n.id, n.box.x, n.box.y]),
+    edges: scene.edges.map((e) => [e.id, e.from, e.to]),
+  });
+  const idPrefix = `ff${hashString(idSeed).toString(16).padStart(8, '0').slice(0, 6)}-`;
+  const defs = createDefsCollector(Boolean(options.forPdf), idPrefix);
 
   const panelGroups = scene.panels
     .map((p, pi) => {
@@ -583,9 +624,11 @@ export function exportSvg(scene, options = {}) {
     .join('\n');
 
   const defsXml = defs.buildDefsXml();
+  const bodyAll = `${defsXml}${panelGroups}${edgeGroups}${nodeGroups}${annSvg}${footerSvg}${legendSvg}`;
+  const xlinkAttr = /\bxlink:/.test(bodyAll) ? ' xmlns:xlink="http://www.w3.org/1999/xlink"' : '';
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${round2(width)}pt" height="${round2(height)}pt" viewBox="0 0 ${round2(width)} ${round2(height)}" role="img" aria-label="${escXml(scene.spec.title)}">
+<svg xmlns="http://www.w3.org/2000/svg"${xlinkAttr} width="${round2(width)}pt" height="${round2(height)}pt" viewBox="0 0 ${round2(width)} ${round2(height)}" role="img" aria-label="${escXml(scene.spec.title)}">
   <title>${escXml(scene.spec.title)}</title>
   <desc>${escXml(scene.spec.thesis || scene.spec.title)}</desc>
 ${defsXml}  <rect id="canvas-bg" x="0" y="0" width="${round2(width)}" height="${round2(height)}" fill="${escXml(theme.canvas)}"/>

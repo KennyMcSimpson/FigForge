@@ -30,14 +30,29 @@ function isExecutableFile(p) {
   }
 }
 
+function buildPyEnv() {
+  const env = {
+    ...process.env,
+    PYTHONUTF8: '1',
+    PYTHONIOENCODING: 'utf-8',
+    MPLBACKEND: 'Agg',
+  };
+  if (process.env.TMP) env.TMP = process.env.TMP;
+  if (process.env.TEMP) env.TEMP = process.env.TEMP;
+  if (env.TMP && !env.TEMP) env.TEMP = env.TMP;
+  if (env.TEMP && !env.TMP) env.TMP = env.TEMP;
+  if (process.env.MPLCONFIGDIR) env.MPLCONFIGDIR = process.env.MPLCONFIGDIR;
+  return env;
+}
+
 function testPythonBinary(exePath) {
   try {
-    const res = spawnSync(exePath, ['-c', 'import matplotlib, PIL, numpy, scipy; print("OK")'], {
+    const res = spawnSync(exePath, ['-c', 'import matplotlib, PIL, numpy; print("OK")'], {
       shell: false,
       windowsHide: true,
       encoding: 'utf8',
       timeout: 8000,
-      env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
+      env: buildPyEnv(),
     });
     return res.status === 0 && String(res.stdout || '').includes('OK');
   } catch {
@@ -48,7 +63,7 @@ function testPythonBinary(exePath) {
 let cachedPython = undefined;
 
 /**
- * Resolve a working Python with matplotlib/PIL/numpy/scipy.
+ * Resolve a working Python with matplotlib/PIL/numpy.
  * Never calls bare `python` on Windows (avoids WindowsApps 9009 stub).
  */
 export function resolvePythonBinary() {
@@ -128,7 +143,7 @@ export function resolveHeadlessBrowser() {
 export function runPyHelper(subcommand, payload, timeoutMs = 45000) {
   const py = resolvePythonBinary();
   if (!py) {
-    return { ok: false, skipped: true, reason: 'No Python runtime with matplotlib/PIL/numpy/scipy found' };
+    return { ok: false, skipped: true, reason: 'No Python runtime with matplotlib/PIL/numpy found' };
   }
   const res = spawnSync(py, [PY_HELPER_PATH, subcommand], {
     input: JSON.stringify(payload),
@@ -137,12 +152,7 @@ export function runPyHelper(subcommand, payload, timeoutMs = 45000) {
     encoding: 'utf8',
     timeout: timeoutMs,
     maxBuffer: 32 * 1024 * 1024,
-    env: {
-      ...process.env,
-      PYTHONUTF8: '1',
-      PYTHONIOENCODING: 'utf-8',
-      MPLBACKEND: 'Agg',
-    },
+    env: buildPyEnv(),
   });
   if (res.error) {
     return { ok: false, error: res.error.message };
@@ -155,6 +165,16 @@ export function runPyHelper(subcommand, payload, timeoutMs = 45000) {
   } catch (err) {
     return { ok: false, error: `Failed to parse helper JSON: ${err.message}` };
   }
+}
+
+/**
+ * Execute multiple Python helper operations inside one single-shot process (exits on EOF, zero daemon).
+ */
+export function runPyBatch(ops, timeoutMs = 60000) {
+  if (!Array.isArray(ops) || ops.length === 0) {
+    return { ok: true, results: {} };
+  }
+  return runPyHelper('batch', { ops }, timeoutMs);
 }
 
 export function detectEnvironment() {

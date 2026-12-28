@@ -3,6 +3,46 @@ import zlib from 'node:zlib';
 const MAX_ZIP_ENTRIES = 65535;
 const MAX_SINGLE_ENTRY_BYTES = 32 * 1024 * 1024;
 const MAX_TOTAL_UNCOMPRESSED_BYTES = 128 * 1024 * 1024;
+const WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+const PRECOMPRESSED_IMAGE_EXT_RE = /\.(?:png|jpe?g)$/i;
+
+function validateZipEntryName(rawName, { allowTrailingDirSlash = false } = {}) {
+  if (typeof rawName !== 'string' || !rawName) {
+    throw new Error(`Unsafe ZIP entry name: "${rawName}"`);
+  }
+  if (/[\x00-\x1f\x7f]/.test(rawName)) {
+    throw new Error(`Unsafe ZIP entry name (control characters): "${rawName}"`);
+  }
+  if (rawName.includes('\\')) {
+    throw new Error(`Unsafe ZIP entry name (backslash forbidden): "${rawName}"`);
+  }
+  if (rawName.startsWith('/')) {
+    throw new Error(`Unsafe ZIP entry name (absolute path forbidden): "${rawName}"`);
+  }
+  if (/^[A-Za-z]:/.test(rawName) || rawName.includes(':')) {
+    throw new Error(`Unsafe ZIP entry name (drive letter or colon forbidden): "${rawName}"`);
+  }
+  const segs = rawName.split('/');
+  for (let i = 0; i < segs.length; i += 1) {
+    const seg = segs[i];
+    if (!seg) {
+      if (allowTrailingDirSlash && i === segs.length - 1 && rawName.length > 1) {
+        continue;
+      }
+      throw new Error(`Unsafe ZIP entry name (empty path segment): "${rawName}"`);
+    }
+    if (seg === '..') {
+      throw new Error(`Unsafe ZIP entry name (path traversal): "${rawName}"`);
+    }
+    if (/[. ]$/.test(seg)) {
+      throw new Error(`Unsafe ZIP entry name (trailing dot or space in "${seg}"): "${rawName}"`);
+    }
+    if (WINDOWS_RESERVED_NAME.test(seg)) {
+      throw new Error(`Unsafe ZIP entry name (Windows reserved name "${seg}"): "${rawName}"`);
+    }
+  }
+  return rawName;
+}
 
 /**
  * Zero-dependency OPC-compliant ZIP archive builder and reader using Node 22/24 built-in zlib.
@@ -35,10 +75,7 @@ export function buildZipBuffer(entries) {
   const dosDate = ((2026 - 1980) << 9) | (1 << 5) | 1;
 
   for (const entry of entries) {
-    const name = String(entry.name || '').replace(/^\/+/, '').replace(/\\/g, '/');
-    if (!name || name.split('/').includes('..') || /^[A-Za-z]:/.test(name)) {
-      throw new Error(`Unsafe ZIP entry name: "${entry.name}"`);
-    }
+    const name = validateZipEntryName(entry?.name);
     if (seenNames.has(name)) {
       throw new Error(`Duplicate ZIP entry name: "${name}"`);
     }
@@ -48,14 +85,19 @@ export function buildZipBuffer(entries) {
     const rawBuf = Buffer.isBuffer(entry.data)
       ? entry.data
       : Buffer.from(String(entry.data), 'utf8');
+    if (rawBuf.length > MAX_SINGLE_ENTRY_BYTES) {
+      throw new Error(`ZIP entry exceeds maximum allowed size (${MAX_SINGLE_ENTRY_BYTES} bytes)`);
+    }
     const crc = crc32Bytes(rawBuf);
-    const compressed = zlib.deflateRawSync(rawBuf, { level: 6 });
+    const useStore = PRECOMPRESSED_IMAGE_EXT_RE.test(name);
+    const method = useStore ? 0 : 8;
+    const compressed = useStore ? rawBuf : zlib.deflateRawSync(rawBuf, { level: 6 });
 
     const lfh = Buffer.alloc(30);
     lfh.writeUInt32LE(0x04034b50, 0);
     lfh.writeUInt16LE(20, 4);
     lfh.writeUInt16LE(0x0800, 6);
-    lfh.writeUInt16LE(8, 8);
+    lfh.writeUInt16LE(method, 8);
     lfh.writeUInt16LE(dosTime, 10);
     lfh.writeUInt16LE(dosDate, 12);
     lfh.writeUInt32LE(crc, 14);
@@ -71,7 +113,7 @@ export function buildZipBuffer(entries) {
     cdh.writeUInt16LE(20, 4);
     cdh.writeUInt16LE(20, 6);
     cdh.writeUInt16LE(0x0800, 8);
-    cdh.writeUInt16LE(8, 10);
+    cdh.writeUInt16LE(method, 10);
     cdh.writeUInt16LE(dosTime, 12);
     cdh.writeUInt16LE(dosDate, 14);
     cdh.writeUInt32LE(crc, 16);
@@ -156,7 +198,8 @@ export function readZipEntries(buf) {
       throw new Error(`ZIP entry exceeds maximum allowed size (${MAX_SINGLE_ENTRY_BYTES} bytes)`);
     }
 
-    const name = buf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
+    const rawName = buf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
+    const name = validateZipEntryName(rawName, { allowTrailingDirSlash: true });
     if (result.has(name)) {
       throw new Error(`Invalid ZIP archive: duplicate entry "${name}"`);
     }
@@ -174,6 +217,12 @@ export function readZipEntries(buf) {
 
     let raw;
     if (method === 0) {
+      if (compSize !== uncompSize) {
+        throw new Error(`Invalid ZIP archive: stored size mismatch for "${name}"`);
+      }
+      if (compData.length > MAX_SINGLE_ENTRY_BYTES) {
+        throw new Error(`ZIP entry exceeds maximum allowed size (${MAX_SINGLE_ENTRY_BYTES} bytes)`);
+      }
       raw = Buffer.from(compData);
     } else if (method === 8) {
       raw = zlib.inflateRawSync(compData, { maxOutputLength: MAX_SINGLE_ENTRY_BYTES });
@@ -194,8 +243,8 @@ export function readZipEntries(buf) {
     pos += 46 + nameLen + extraLen + commentLen;
   }
 
-  if (expectedEntries > 0 && result.size === 0) {
-    throw new Error('Invalid ZIP archive: EOCD declares entries but central directory yielded none');
+  if (result.size !== expectedEntries) {
+    throw new Error(`Invalid ZIP archive: EOCD declares ${expectedEntries} entries but central directory yielded ${result.size}`);
   }
 
   return result;

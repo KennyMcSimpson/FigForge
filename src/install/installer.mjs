@@ -134,7 +134,7 @@ export function installPlugin({ host = 'antigravity', targetDir = null, dryRun =
     dest = assertSafePath(targetDir, 'targetDir');
   } else if (host === 'antigravity') {
     const geminiDir = path.join(os.homedir(), '.gemini');
-    const resolvedGemini = fs.existsSync(geminiDir) ? fs.realpathSync.native(geminiDir) : geminiDir;
+    const resolvedGemini = resolveWithNearestRealAncestor(geminiDir);
     dest = path.join(resolvedGemini, 'config', 'plugins', 'figforge');
   } else {
     throw new Error(`Unsupported host "${host}". Provide --target <dir> for custom hosts.`);

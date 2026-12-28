@@ -59,6 +59,58 @@ function readBraced(str, startIdx) {
   return { content: str.slice(startIdx + 1), nextIdx: str.length };
 }
 
+function hasOuterParens(expr) {
+  const s = String(expr ?? '').replace(/\\(?:left|right)\b/g, '').trim();
+  if (!s.startsWith('(') || !s.endsWith(')')) return false;
+  let depth = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    if (s[i] === '(') depth += 1;
+    else if (s[i] === ')') depth -= 1;
+    if (depth === 0 && i < s.length - 1) return false;
+  }
+  return depth === 0;
+}
+
+function needsFracParens(expr) {
+  const s = String(expr ?? '').replace(/\\(?:left|right)\b/g, '').trim();
+  if (!s || hasOuterParens(s)) return false;
+  let braceDepth = 0;
+  let parenDepth = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (ch === '{') braceDepth += 1;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    else if (ch === '(') parenDepth += 1;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (braceDepth === 0 && parenDepth === 0) {
+      if (ch === '+' || ch === '-' || ch === ' ') return true;
+      if (ch === '\\') {
+        const m = /^([A-Za-z]+)/.exec(s.slice(i + 1));
+        if (m && (m[1] === 'pm' || m[1] === 'mp' || m[1] === 'frac' || m[1] === 'cdot' || m[1] === 'times')) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function applyAccentToRuns(subRuns, mark, spreadOverAll = false) {
+  if (subRuns.length === 0) return;
+  if (spreadOverAll) {
+    for (const r of subRuns) {
+      if (r.sub || r.sup) continue;
+      r.text = r.text.replace(/([^\s\u0300-\u036f])/g, `$1${mark}`);
+    }
+    return;
+  }
+  // Attach single accent to the first base (non-sub/sup) run so `\hat{x_1}` hats `x`, not `1`.
+  const target = subRuns.find((r) => !r.sub && !r.sup) || subRuns[0];
+  if (target.text) {
+    target.text += mark;
+  }
+}
+
 /**
  * Parse lightweight TeX math string into clean Unicode + structured sub/sup/italic runs.
  * Used as fallback when matplotlib path rendering is unavailable AND for PPTX/Visio native text.
@@ -69,9 +121,9 @@ export function parseTexToRuns(texInput) {
     s = s.slice(1, -1).trim();
   }
   const runs = [];
-  const pushRun = (text, style = {}) => {
+  const pushRunTo = (target, text, style = {}) => {
     if (!text) return;
-    const prev = runs[runs.length - 1];
+    const prev = target[target.length - 1];
     if (
       prev &&
       Boolean(prev.sub) === Boolean(style.sub) &&
@@ -81,7 +133,7 @@ export function parseTexToRuns(texInput) {
     ) {
       prev.text += text;
     } else {
-      runs.push({
+      target.push({
         text,
         sub: Boolean(style.sub),
         sup: Boolean(style.sup),
@@ -91,7 +143,8 @@ export function parseTexToRuns(texInput) {
     }
   };
 
-  function walk(input, inherited = {}) {
+  function walk(input, inherited = {}, outRuns = runs) {
+    const pushRun = (text, style) => pushRunTo(outRuns, text, style);
     let i = 0;
     while (i < input.length) {
       const ch = input[i];
@@ -107,6 +160,8 @@ export function parseTexToRuns(texInput) {
 
         if (cmd === ',' || cmd === ';' || cmd === ':' || cmd === ' ') {
           pushRun(' ', inherited);
+        } else if (cmd === 'quad' || cmd === 'qquad') {
+          pushRun('  ', inherited);
         } else if (cmd === '{' || cmd === '}') {
           pushRun(cmd, inherited);
         } else if (cmd === '|') {
@@ -114,49 +169,57 @@ export function parseTexToRuns(texInput) {
         } else if (cmd === 'mathcal') {
           const { content, nextIdx } = readBraced(input, i);
           i = nextIdx;
-          const mapped = content.split('').map((c) => CAL_MAP[c] || c).join('');
+          const mapped = content.split('').map((c) => (Object.hasOwn(CAL_MAP, c) ? CAL_MAP[c] : c)).join('');
           pushRun(mapped, { ...inherited, italic: false });
         } else if (cmd === 'mathbb') {
           const { content, nextIdx } = readBraced(input, i);
           i = nextIdx;
-          const mapped = content.split('').map((c) => BB_MAP[c] || c).join('');
+          const mapped = content.split('').map((c) => (Object.hasOwn(BB_MAP, c) ? BB_MAP[c] : c)).join('');
           pushRun(mapped, { ...inherited, italic: false });
         } else if (cmd === 'mathbf' || cmd === 'boldsymbol') {
           const { content, nextIdx } = readBraced(input, i);
           i = nextIdx;
-          walk(content, { ...inherited, bold: true, italic: false });
+          walk(content, { ...inherited, bold: true, italic: false }, outRuns);
         } else if (cmd === 'mathrm' || cmd === 'text' || cmd === 'operatorname') {
           const { content, nextIdx } = readBraced(input, i);
           i = nextIdx;
-          pushRun(content, { ...inherited, italic: false });
-        } else if (cmd === 'hat') {
+          walk(content, { ...inherited, italic: false }, outRuns);
+        } else if (cmd === 'hat' || cmd === 'tilde' || cmd === 'bar' || cmd === 'overline') {
           const { content, nextIdx } = readBraced(input, i);
           i = nextIdx;
-          pushRun(`${content}\u0302`, { ...inherited, italic: true });
-        } else if (cmd === 'tilde') {
-          const { content, nextIdx } = readBraced(input, i);
-          i = nextIdx;
-          pushRun(`${content}\u0303`, { ...inherited, italic: true });
-        } else if (cmd === 'bar' || cmd === 'overline') {
-          const { content, nextIdx } = readBraced(input, i);
-          i = nextIdx;
-          pushRun(`${content}\u0304`, { ...inherited, italic: true });
+          const accentMark = cmd === 'hat' ? '\u0302' : cmd === 'tilde' ? '\u0303' : '\u0304';
+          const subRuns = [];
+          walk(
+            content,
+            { ...inherited, italic: inherited.italic !== undefined ? inherited.italic : true },
+            subRuns,
+          );
+          applyAccentToRuns(subRuns, accentMark, cmd === 'overline' && subRuns.map((r) => r.text).join('').length > 1);
+          for (const sr of subRuns) {
+            pushRun(sr.text, sr);
+          }
         } else if (cmd === 'sqrt') {
           const { content, nextIdx } = readBraced(input, i);
           i = nextIdx;
           pushRun('\u221a(', { ...inherited, italic: false });
-          walk(content, inherited);
+          walk(content, inherited, outRuns);
           pushRun(')', { ...inherited, italic: false });
         } else if (cmd === 'frac') {
           const num = readBraced(input, i);
           const den = readBraced(input, num.nextIdx);
           i = den.nextIdx;
-          walk(num.content, inherited);
+          const wrapNum = needsFracParens(num.content);
+          const wrapDen = needsFracParens(den.content);
+          if (wrapNum) pushRun('(', { ...inherited, italic: false });
+          walk(num.content, inherited, outRuns);
+          if (wrapNum) pushRun(')', { ...inherited, italic: false });
           pushRun(' / ', { ...inherited, italic: false });
-          walk(den.content, inherited);
-        } else if (GREEK_MAP[cmd]) {
+          if (wrapDen) pushRun('(', { ...inherited, italic: false });
+          walk(den.content, inherited, outRuns);
+          if (wrapDen) pushRun(')', { ...inherited, italic: false });
+        } else if (Object.hasOwn(GREEK_MAP, cmd)) {
           pushRun(GREEK_MAP[cmd], { ...inherited, italic: cmd[0] >= 'a' });
-        } else if (SYMBOL_MAP[cmd]) {
+        } else if (Object.hasOwn(SYMBOL_MAP, cmd)) {
           pushRun(SYMBOL_MAP[cmd], { ...inherited, italic: false });
         } else if (cmd === 'left' || cmd === 'right') {
           // Skip sizing modifier, keep delimiter
@@ -167,7 +230,7 @@ export function parseTexToRuns(texInput) {
         const isSub = ch === '_';
         const { content, nextIdx } = readBraced(input, i + 1);
         i = nextIdx;
-        walk(content, { ...inherited, sub: isSub, sup: !isSub });
+        walk(content, { ...inherited, sub: isSub, sup: !isSub }, outRuns);
       } else if (ch === '{' || ch === '}') {
         i += 1;
       } else if (/[A-Za-z]/.test(ch)) {
@@ -190,7 +253,7 @@ export function parseTexToRuns(texInput) {
     }
   }
 
-  walk(s, {});
+  walk(s, {}, runs);
   return runs;
 }
 
@@ -211,8 +274,8 @@ export function runsToPlainUnicode(runs) {
   };
   return runs
     .map((r) => {
-      if (r.sub) return r.text.split('').map((c) => SUB_MAP[c] || c).join('');
-      if (r.sup) return r.text.split('').map((c) => SUP_MAP[c] || c).join('');
+      if (r.sub) return r.text.split('').map((c) => (Object.hasOwn(SUB_MAP, c) ? SUB_MAP[c] : c)).join('');
+      if (r.sup) return r.text.split('').map((c) => (Object.hasOwn(SUP_MAP, c) ? SUP_MAP[c] : c)).join('');
       return r.text;
     })
     .join('');

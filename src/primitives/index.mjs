@@ -146,7 +146,9 @@ export function listPrimitives() {
 }
 
 export function renderNodePrimitive(node, theme) {
-  const entry = PRIMITIVE_REGISTRY[node.kind];
+  const entry = typeof node?.kind === 'string' && Object.hasOwn(PRIMITIVE_REGISTRY, node.kind)
+    ? PRIMITIVE_REGISTRY[node.kind]
+    : null;
   if (!entry) {
     throw new Error(`Unknown primitive kind "${node.kind}" on node "${node.id}". Run "figforge primitives" to list valid kinds.`);
   }

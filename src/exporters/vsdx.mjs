@@ -4,6 +4,46 @@ import { runsToPlainUnicode } from '../primitives/formula.mjs';
 
 const PT_PER_IN = 72;
 
+const FACE_NAMES = [
+  { id: 1, name: 'Times New Roman', unicodeRanges: '-536859905 -1073711037 9 0', charSets: '536871423 0', panose: '2 2 6 3 5 4 5 2 3 4', flags: 325 },
+  { id: 2, name: 'Arial', unicodeRanges: '-536859905 -1073711037 9 0', charSets: '536871423 0', panose: '2 11 6 4 2 2 2 2 2 4', flags: 325 },
+  { id: 3, name: 'Georgia', unicodeRanges: '-536859905 -1073711037 9 0', charSets: '536871423 0', panose: '2 4 5 2 5 4 5 2 3 3', flags: 325 },
+  { id: 4, name: 'Calibri', unicodeRanges: '-536859905 -1073711037 9 0', charSets: '536871423 0', panose: '2 15 5 2 2 2 4 3 2 4', flags: 325 },
+  { id: 5, name: 'Cambria Math', unicodeRanges: '-536859905 -1073711037 9 0', charSets: '536871423 0', panose: '2 4 5 3 5 4 6 3 2 4', flags: 325 },
+  { id: 6, name: 'Segoe UI', unicodeRanges: '-536859905 -1073711037 9 0', charSets: '536871423 0', panose: '2 11 5 2 4 2 4 2 2 3', flags: 325 },
+];
+const FACE_NAME_BY_LOWER = new Map(FACE_NAMES.map((f) => [f.name.toLowerCase(), f.name]));
+
+function resolveFontName(fontFace) {
+  const key = String(fontFace || '').trim().toLowerCase();
+  if (FACE_NAME_BY_LOWER.has(key)) return FACE_NAME_BY_LOWER.get(key);
+  if (/math|stix|cambria/i.test(key)) return 'Cambria Math';
+  if (/calibri/i.test(key)) return 'Calibri';
+  if (/segoe/i.test(key)) return 'Segoe UI';
+  if (/georgia/i.test(key)) return 'Georgia';
+  if (/arial|helvetica|sans/i.test(key)) return 'Arial';
+  return 'Times New Roman';
+}
+
+function mapDashToLinePattern(dash) {
+  if (!dash) return '1';
+  if (dash === true) return '2';
+  const raw = String(dash).trim().toLowerCase();
+  if (!raw || raw === 'none' || raw === 'solid') return '1';
+  if (raw === 'dot' || raw === 'dotted' || raw === '3') return '3';
+  if (raw === 'dash-dot' || raw === 'dashdot' || raw === '4') return '4';
+  if (raw === 'long' || raw === 'long-dash' || raw === 'longdash' || raw === 'lgdash' || raw === '10') return '10';
+  if (raw === 'dash' || raw === 'dashed' || raw === '2') return '2';
+
+  const nums = raw.split(/[\s,]+/).map(Number).filter((n) => Number.isFinite(n) && n >= 0);
+  if (nums.length === 0) return '2';
+  if (nums.length >= 4) return '4';
+  const on = nums[0];
+  if (on <= 2.2) return '3';
+  if (on >= 7) return '10';
+  return '2';
+}
+
 function ptToIn(pt) {
   return round4(Number(pt) / PT_PER_IN);
 }
@@ -29,14 +69,19 @@ function buildLineCells(stroke, strokeWidth = 1.0, dash = null, opts = {}) {
   if (!c) {
     return '<Cell N="LinePattern" V="0"/>';
   }
-  const pat = dash ? '2' : '1';
+  const pat = mapDashToLinePattern(dash);
   const wt = round4(Math.max(0.5, Number(strokeWidth || 1.0)) / PT_PER_IN);
+  const op = clamp(opts.opacity === undefined ? 1 : opts.opacity, 0, 1, 1);
+  const trans = op < 1 ? round4(1 - op) : 0;
   const cells = [
     `<Cell N="LineColor" V="${c}"/>`,
-    `<Cell N="LineWeight" V="${wt}" U="PT"/>`,
+    `<Cell N="LineWeight" V="${wt}" U="IN"/>`,
     `<Cell N="LinePattern" V="${pat}"/>`,
     '<Cell N="LineCap" V="0"/>',
   ];
+  if (trans > 0) {
+    cells.push(`<Cell N="LineColorTrans" V="${trans}"/>`);
+  }
   if (opts.arrowEnd) {
     cells.push('<Cell N="EndArrow" V="13"/>');
     cells.push('<Cell N="EndArrowSize" V="1"/>');
@@ -60,6 +105,7 @@ function buildFillCells(fill, opacity = 1) {
     `<Cell N="FillBkgnd" V="${c}"/>`,
     '<Cell N="FillPattern" V="1"/>',
     trans > 0 ? `<Cell N="FillForegndTrans" V="${trans}"/>` : '',
+    trans > 0 ? `<Cell N="FillBkgndTrans" V="${trans}"/>` : '',
   ]
     .filter(Boolean)
     .join('\n      ');
@@ -70,7 +116,8 @@ function rectShapeXml(id, name, xPt, yPt, wPt, hPt, pageH, opts = {}) {
   const hIn = Math.max(0.02, ptToIn(hPt));
   const pinX = round4(ptToIn(xPt) + wIn / 2);
   const pinY = round4(flipY(yPt, pageH) - hIn / 2);
-  const roundIn = opts.rx ? ptToIn(opts.rx) : 0;
+  const rawRoundIn = opts.rx ? ptToIn(opts.rx) : 0;
+  const roundIn = rawRoundIn > 0 ? round4(Math.min(rawRoundIn, wIn / 2, hIn / 2)) : 0;
   const fillVal = effectiveFill(opts);
 
   return `    <Shape ID="${id}" Type="Shape" NameU="${escXml(name)}" Name="${escXml(name)}" LineStyle="0" FillStyle="0" TextStyle="0">
@@ -85,7 +132,7 @@ function rectShapeXml(id, name, xPt, yPt, wPt, hPt, pageH, opts = {}) {
       <Cell N="FlipY" V="0"/>
       <Cell N="ResizeMode" V="0"/>
       ${buildFillCells(fillVal, opts.opacity)}
-      ${buildLineCells(opts.stroke, opts.strokeWidth, opts.dash)}
+      ${buildLineCells(opts.stroke, opts.strokeWidth, opts.dash, { opacity: opts.opacity })}
       ${roundIn > 0 ? `<Cell N="Rounding" V="${roundIn}" U="IN"/>` : ''}
       <Cell N="ShdwPattern" V="0"/>
       <Section N="Geometry" IX="0">
@@ -131,7 +178,7 @@ function ellipseShapeXml(id, name, cxPt, cyPt, rxPt, ryPt, pageH, opts = {}) {
       <Cell N="FlipY" V="0"/>
       <Cell N="ResizeMode" V="0"/>
       ${buildFillCells(fillVal, opts.opacity)}
-      ${buildLineCells(opts.stroke, opts.strokeWidth, opts.dash)}
+      ${buildLineCells(opts.stroke, opts.strokeWidth, opts.dash, { opacity: opts.opacity })}
       <Cell N="ShdwPattern" V="0"/>
       <Section N="Geometry" IX="0">
         <Cell N="NoFill" V="${normColor(fillVal) ? '0' : '1'}"/>
@@ -184,7 +231,7 @@ function pathShapeXml(id, name, pointsPt, closed, pageH, opts = {}) {
       <Cell N="FlipY" V="0"/>
       <Cell N="ResizeMode" V="0"/>
       ${closed ? buildFillCells(fillVal, opts.opacity) : '<Cell N="FillPattern" V="0"/>'}
-      ${buildLineCells(opts.stroke, opts.strokeWidth, opts.dash, { arrowStart: opts.arrowStart, arrowEnd: opts.arrowEnd })}
+      ${buildLineCells(opts.stroke, opts.strokeWidth, opts.dash, { arrowStart: opts.arrowStart, arrowEnd: opts.arrowEnd, opacity: opts.opacity })}
       <Cell N="ShdwPattern" V="0"/>
       <Section N="Geometry" IX="0">
         <Cell N="NoFill" V="${closed && normColor(fillVal) ? '0' : '1'}"/>
@@ -262,7 +309,7 @@ ${rows.join('\n')}
       <Cell N="FlipY" V="0"/>
       <Cell N="ResizeMode" V="0"/>
       ${anyClosed ? buildFillCells(fillVal, opts.opacity) : '<Cell N="FillPattern" V="0"/>'}
-      ${buildLineCells(opts.stroke, opts.strokeWidth, opts.dash, { arrowStart: opts.arrowStart, arrowEnd: opts.arrowEnd })}
+      ${buildLineCells(opts.stroke, opts.strokeWidth, opts.dash, { arrowStart: opts.arrowStart, arrowEnd: opts.arrowEnd, opacity: opts.opacity })}
       <Cell N="ShdwPattern" V="0"/>
 ${geomSections.join('\n')}
     </Shape>`;
@@ -311,7 +358,7 @@ function connector1DShapeXml(id, name, pointsPt, pageH, opts = {}) {
       <Cell N="ObjType" V="2"/>
       <Cell N="ShapeRouteStyle" V="${pointsPt.length > 2 ? '1' : '2'}"/>
       <Cell N="FillPattern" V="0"/>
-      ${buildLineCells(opts.stroke, opts.strokeWidth, opts.dash, { arrowStart: opts.arrowStart, arrowEnd: opts.arrowEnd })}
+      ${buildLineCells(opts.stroke, opts.strokeWidth, opts.dash, { arrowStart: opts.arrowStart, arrowEnd: opts.arrowEnd, opacity: opts.opacity })}
       <Cell N="ShdwPattern" V="0"/>
       <Section N="Geometry" IX="0">
         <Cell N="NoFill" V="1"/>
@@ -333,7 +380,7 @@ function textShapeXml(id, name, xPt, yPt, wPt, hPt, pageH, text, opts = {}) {
   const color = normColor(opts.fill, '#1C2A33');
   const styleBits = (opts.bold ? 1 : 0) | (opts.italic ? 2 : 0);
   const horzAlign = opts.align === 'center' || opts.align === 'middle' ? 1 : (opts.align === 'end' || opts.align === 'right' ? 2 : 0);
-  const fontFace = opts.sans ? 'Arial' : 'Times New Roman';
+  const fontFace = resolveFontName(opts.fontFace || (opts.sans ? 'Arial' : 'Times New Roman'));
 
   return `    <Shape ID="${id}" Type="Shape" NameU="${escXml(name)}" Name="${escXml(name)}" LineStyle="0" FillStyle="0" TextStyle="0">
       <Cell N="PinX" V="${pinX}"/>
@@ -355,10 +402,10 @@ function textShapeXml(id, name, xPt, yPt, wPt, hPt, pageH, text, opts = {}) {
       <Cell N="RightMargin" V="0.01"/>
       <Section N="Character">
         <Row IX="0">
-          <Cell N="Font" V="${fontFace}"/>
+          <Cell N="Font" V="${escXml(fontFace)}"/>
           <Cell N="Color" V="${color}"/>
           <Cell N="Style" V="${styleBits}"/>
-          <Cell N="Size" V="${sizeIn}" U="PT"/>
+          <Cell N="Size" V="${sizeIn}" U="IN"/>
         </Row>
       </Section>
       <Section N="Paragraph">
@@ -454,6 +501,7 @@ export function exportVsdxBuffer(scene) {
               stroke: cmd.stroke,
               strokeWidth: cmd.strokeWidth,
               dash: cmd.dash,
+              opacity: cmd.opacity,
               arrowStart: Boolean(cmd.arrowStart),
               arrowEnd: Boolean(cmd.arrowEnd),
             },
@@ -495,7 +543,8 @@ export function exportVsdxBuffer(scene) {
             italic: true,
             align: cmd.align || 'left',
             fill: cmd.color || scene.theme.ink,
-            serif: true,
+            sans: false,
+            fontFace: 'Cambria Math',
           }),
         );
         break;
@@ -671,16 +720,14 @@ export function exportVsdxBuffer(scene) {
     <ColorEntry IX="5" RGB="${normColor(r.accent, '#4F9A68')}"/>
   </Colors>
   <FaceNames>
-    <FaceName NameU="Times New Roman" UnicodeRanges="-536859905 -1073711037 9 0" CharSets="536871423 0" Panose="2 2 6 3 5 4 5 2 3 4" Flags="325"/>
-    <FaceName NameU="Arial" UnicodeRanges="-536859905 -1073711037 9 0" CharSets="536871423 0" Panose="2 11 6 4 2 2 2 2 2 4" Flags="325"/>
-    <FaceName NameU="Georgia" UnicodeRanges="-536859905 -1073711037 9 0" CharSets="536871423 0" Panose="2 4 5 2 5 4 5 2 3 3" Flags="325"/>
+${FACE_NAMES.map((f) => `    <FaceName ID="${f.id}" NameU="${escXml(f.name)}" UnicodeRanges="${f.unicodeRanges}" CharSets="${f.charSets}" Panose="${f.panose}" Flags="${f.flags}"/>`).join('\n')}
   </FaceNames>
   <StyleSheets>
     <StyleSheet ID="0" NameU="No Style" Name="No Style">
       <Cell N="EnableLineProps" V="1"/>
       <Cell N="EnableFillProps" V="1"/>
       <Cell N="EnableTextProps" V="1"/>
-      <Cell N="LineWeight" V="0.0139" U="PT"/>
+      <Cell N="LineWeight" V="0.0139" U="IN"/>
       <Cell N="LineColor" V="${normColor(scene.theme.ink, '#1C2A33')}"/>
       <Cell N="LinePattern" V="1"/>
       <Cell N="FillForegnd" V="#FFFFFF"/>
@@ -692,7 +739,7 @@ export function exportVsdxBuffer(scene) {
           <Cell N="Font" V="Arial"/>
           <Cell N="Color" V="${normColor(scene.theme.ink, '#1C2A33')}"/>
           <Cell N="Style" V="0"/>
-          <Cell N="Size" V="0.1319" U="PT"/>
+          <Cell N="Size" V="0.1319" U="IN"/>
         </Row>
       </Section>
       <Section N="Paragraph">

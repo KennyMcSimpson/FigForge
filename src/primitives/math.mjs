@@ -16,19 +16,22 @@ export function renderVectorProjection(node, theme) {
   const sRamp = theme.resolveRamp(props.secondaryRole || 'secondary', 'secondary');
   const topH = node.label ? 15 : 0;
   const botH = node.sublabel ? 14 : 0;
-  const plotX = x + 6;
+  const padX = Math.min(6, Math.max(2, w * 0.06));
+  const plotX = x + padX;
   const plotY = y + topH + 2;
-  const plotW = Math.max(40, w - 12);
-  const plotH = Math.max(44, h - topH - botH - 4);
+  const plotW = Math.max(12, w - padX * 2);
+  const plotH = Math.max(16, h - topH - botH - 4);
 
   // Origin bottom-left with guaranteed vertical clearance for unit-sphere arc & r_hat_perp inside plotH
   const ox = plotX + plotW * 0.14;
   const oy = plotY + plotH * 0.67;
   const gAngle = -1.14; // ~ -65 deg steep up-right
-  const maxRTop = (oy - (plotY + 12)) / Math.sin(-gAngle);
-  const maxRBot = (plotY + plotH - 12 - oy) / Math.max(0.25, Math.sin(0.43));
-  const maxRRight = (plotX + plotW * 0.84 - ox) / 1.08;
-  const gLen = clamp(Math.min(maxRTop, maxRBot, maxRRight), 36, 170, 92);
+  const maxRTop = Math.max(1, (oy - (plotY + Math.min(12, plotH * 0.18))) / Math.sin(-gAngle));
+  const maxRBot = Math.max(1, (plotY + plotH - Math.min(12, plotH * 0.18) - oy) / Math.max(0.25, Math.sin(0.43)));
+  const rightLimit = plotX + Math.min(plotW * 0.84, Math.max(ox - plotX + 4, plotW - 14));
+  const maxRRight = Math.max(1, (rightLimit - ox) / 1.08);
+  const fittedR = Math.min(maxRTop, maxRBot, maxRRight);
+  const gLen = clamp(fittedR, 8, 170, Math.max(8, fittedR));
 
   const gx = ox + Math.cos(gAngle) * gLen;
   const gy = oy + Math.sin(gAngle) * gLen;
@@ -65,7 +68,7 @@ export function renderVectorProjection(node, theme) {
   const fx = ox + ((tipX - ox) / fLen) * gLen;
   const fy = oy + ((tipY - oy) / fLen) * gLen;
 
-  const sq = 6.2;
+  const sq = clamp(gLen * 0.09, 2.5, 6.2, 6.2);
   const commands = [];
 
   if (node.label) {
@@ -325,13 +328,20 @@ export function renderLowRankFactor(node, theme) {
   const topH = node.label ? 15 : 0;
   const botH = node.sublabel ? 14 : 0;
   const bodyY = y + topH + 4;
-  const bodyH = Math.max(26, h - topH - botH - 8);
-  const sqSide = Math.min(bodyH * 0.9, w * 0.28);
-  const rankW = clamp(sqSide * 0.26, 8, 14, 10);
+  const bodyH = Math.max(14, h - topH - botH - 8);
+  const padX = Math.min(4, Math.max(1, w * 0.04));
+  const usableW = Math.max(18, w - padX * 2);
+  const isNarrow = usableW < 100;
+  const plusGap = isNarrow ? clamp(usableW * 0.14, 8, 20, 14) : 20;
+  const dotGap = isNarrow ? clamp(usableW * 0.10, 6, 14, 10) : 14;
+  const sqSide = Math.max(8, Math.min(bodyH * 0.9, usableW * 0.28));
+  const rankMin = isNarrow ? Math.min(8, Math.max(4, usableW * 0.10)) : 8;
+  const rankW = clamp(sqSide * 0.26, rankMin, 14, 10);
   const midY = bodyY + bodyH / 2;
 
-  const aw = Math.max(22, Math.min(sqSide * 1.15, w - sqSide - rankW - 52));
-  const totalW = sqSide + 20 + rankW + 14 + aw;
+  const maxAw = Math.max(6, usableW - sqSide - rankW - plusGap - dotGap);
+  const aw = Math.min(Math.max(isNarrow ? 6 : 22, sqSide * 1.15), maxAw);
+  const totalW = sqSide + plusGap + rankW + dotGap + aw;
   const leftX = x + (w - totalW) / 2;
 
   const commands = [];
@@ -373,19 +383,19 @@ export function renderLowRankFactor(node, theme) {
     fill: fRamp.ink,
   });
 
-  const plusX = leftX + sqSide + 10;
+  const plusX = leftX + sqSide + plusGap / 2;
   commands.push({
     type: 'text',
     x: round2(plusX),
     y: round2(midY + 4),
     text: '+',
-    fontSize: 12,
+    fontSize: isNarrow ? 9.5 : 12,
     fontWeight: 'bold',
     align: 'center',
     fill: theme.ink,
   });
 
-  const bx = plusX + 10;
+  const bx = leftX + sqSide + plusGap;
   commands.push({
     type: 'rect',
     x: round2(bx),
@@ -410,19 +420,19 @@ export function renderLowRankFactor(node, theme) {
     fill: sRamp.ink,
   });
 
-  const dotX = bx + rankW + 7;
+  const dotX = bx + rankW + dotGap / 2;
   commands.push({
     type: 'text',
     x: round2(dotX),
     y: round2(midY + 3.5),
     text: '\u00b7',
-    fontSize: 12.5,
+    fontSize: isNarrow ? 10.0 : 12.5,
     fontWeight: 'bold',
     align: 'center',
     fill: theme.ink,
   });
 
-  const ax = dotX + 7;
+  const ax = bx + rankW + dotGap;
   commands.push({
     type: 'rect',
     x: round2(ax),
@@ -734,16 +744,27 @@ export function renderFourierTransform(node, theme) {
   const botH = node.sublabel ? 14 : 0;
   const gy = y + topH + 4;
   const gh = Math.max(24, h - topH - botH - 8);
-  const leftW = w * 0.37;
-  const rightX = x + w * 0.58;
-  const rightW = w * 0.37;
+  const padX = Math.min(6, Math.max(2, w * 0.06));
+  const usableW = Math.max(24, w - padX * 2);
+  const gapW = clamp(usableW * 0.22, 12, 32, 22);
+  const leftX = x + padX;
+  const sideW = Math.max(6, (usableW - gapW) / 2);
+  const leftW = sideW;
+  const rightX = leftX + leftW + gapW;
+  const rightW = sideW;
   const midY = gy + gh / 2;
 
+  // Dual-frequency composite wave matched 1:1 with DFT spectrum on the right
+  const fLow = 2;
+  const aLow = 0.60;
+  const fHigh = 5;
+  const aHigh = 0.34;
+  const waveSample = (t) =>
+    Math.sin(t * Math.PI * 2 * fLow) * aLow + Math.sin(t * Math.PI * 2 * fHigh) * aHigh;
   const wavePts = [];
-  for (let i = 0; i <= 32; i += 1) {
-    const t = i / 32;
-    const val = Math.sin(t * Math.PI * 5) * 0.58 + Math.sin(t * Math.PI * 13) * 0.32;
-    wavePts.push([round2(x + 6 + t * leftW), round2(midY + val * gh * 0.38)]);
+  for (let i = 0; i <= 40; i += 1) {
+    const t = i / 40;
+    wavePts.push([round2(leftX + t * leftW), round2(midY + waveSample(t) * gh * 0.38)]);
   }
 
   const commands = [];
@@ -762,9 +783,9 @@ export function renderFourierTransform(node, theme) {
 
   commands.push({
     type: 'line',
-    x1: round2(x + 6),
+    x1: round2(leftX),
     y1: round2(midY),
-    x2: round2(x + 6 + leftW),
+    x2: round2(leftX + leftW),
     y2: round2(midY),
     stroke: theme.hairline,
     strokeWidth: 0.6,
@@ -778,11 +799,14 @@ export function renderFourierTransform(node, theme) {
     strokeWidth: 1.3,
   });
 
+  const arrowInset = Math.min(4, gapW * 0.18);
+  const arrowX1 = leftX + leftW + arrowInset;
+  const arrowX2 = Math.max(arrowX1 + 4, rightX - arrowInset);
   commands.push({
     type: 'line',
-    x1: round2(x + leftW + 12),
+    x1: round2(arrowX1),
     y1: round2(midY),
-    x2: round2(rightX - 8),
+    x2: round2(arrowX2),
     y2: round2(midY),
     stroke: theme.ink,
     strokeWidth: 1.1,
@@ -790,7 +814,7 @@ export function renderFourierTransform(node, theme) {
   });
   commands.push({
     type: 'text',
-    x: round2((x + leftW + 12 + rightX - 8) / 2),
+    x: round2((arrowX1 + arrowX2) / 2),
     y: round2(midY - 5.5),
     text: '\u2131',
     fontSize: 10.2,
@@ -810,12 +834,29 @@ export function renderFourierTransform(node, theme) {
     stroke: theme.ink,
     strokeWidth: 0.8,
   });
-  const spikes = [0.22, 0.84, 0.34, 0.66, 0.18];
-  const barW = clamp((rightW / spikes.length) * 0.5, 4, 8.5, 6);
-  for (let i = 0; i < spikes.length; i += 1) {
-    const sx = rightX + ((i + 0.55) / spikes.length) * rightW;
-    const sh = spikes[i] * gh * 0.82;
-    const isPeak = spikes[i] > 0.55;
+  // Exact discrete Fourier magnitudes for harmonic bins k = 1..6 matching fLow=2 and fHigh=5
+  const dftN = 48;
+  const binCount = 6;
+  const mags = [];
+  for (let k = 1; k <= binCount; k += 1) {
+    let re = 0;
+    let im = 0;
+    for (let n = 0; n < dftN; n += 1) {
+      const t = n / dftN;
+      const sample = waveSample(t);
+      const angle = (2 * Math.PI * k * n) / dftN;
+      re += sample * Math.cos(angle);
+      im -= sample * Math.sin(angle);
+    }
+    mags.push(Math.hypot(re, im) / (dftN / 2));
+  }
+  const maxMag = Math.max(...mags, 0.001);
+  const barW = clamp((rightW / binCount) * 0.56, 1.4, 7.5, 4.5);
+  for (let i = 0; i < binCount; i += 1) {
+    const norm = mags[i] / maxMag;
+    const isPeak = norm > 0.25;
+    const sx = rightX + ((i + 0.5) / binCount) * rightW;
+    const sh = isPeak ? norm * gh * 0.82 : Math.max(1.5, gh * 0.05);
     commands.push({
       type: 'rect',
       x: round2(sx - barW / 2),
@@ -855,8 +896,10 @@ export function renderGradientFlow(node, theme) {
   const botH = node.sublabel ? 14 : 0;
   const yFwd = y + topH + Math.max(12, (h - topH - botH) * 0.34);
   const yBwd = y + topH + (h - topH - botH) * 0.76;
-  const x1 = x + 10;
-  const x2 = x + w - 10;
+  const padX = Math.min(10, Math.max(3, w * 0.08));
+  const x1 = x + padX;
+  const x2 = x + Math.max(padX + 4, w - padX);
+  const span = Math.max(4, x2 - x1);
   const midX = (x1 + x2) / 2;
 
   const commands = [];
@@ -895,22 +938,29 @@ export function renderGradientFlow(node, theme) {
   });
 
   if (props.stopGrad !== false) {
-    commands.push({
-      type: 'line',
-      x1: round2(x2),
-      y1: round2(yBwd),
-      x2: round2(midX + 16),
-      y2: round2(yBwd),
-      stroke: sRamp.strong,
-      strokeWidth: 1.25,
-      dash: '3.5,2.2',
-      arrowEnd: true,
-    });
+    const sgW = Math.min(36, Math.max(20, span * 0.58));
+    const sgGap = Math.min(4, Math.max(1.5, span * 0.06));
+    const maxSgX = Math.max(x1, x2 - sgW - sgGap - 4);
+    const sgX = clamp(midX - sgW * 0.67, x1, maxSgX, x1);
+    const bwdEnd = Math.min(x2 - 2, sgX + sgW + sgGap);
+    if (x2 - bwdEnd >= 2) {
+      commands.push({
+        type: 'line',
+        x1: round2(x2),
+        y1: round2(yBwd),
+        x2: round2(bwdEnd),
+        y2: round2(yBwd),
+        stroke: sRamp.strong,
+        strokeWidth: 1.25,
+        dash: '3.5,2.2',
+        arrowEnd: true,
+      });
+    }
     commands.push({
       type: 'rect',
-      x: round2(midX - 24),
+      x: round2(sgX),
       y: round2(yBwd - 8),
-      w: 36,
+      w: round2(sgW),
       h: 16,
       rx: 3,
       fill: '#FFFFFF',
@@ -919,7 +969,7 @@ export function renderGradientFlow(node, theme) {
     });
     commands.push({
       type: 'text',
-      x: round2(midX - 6),
+      x: round2(sgX + sgW / 2),
       y: round2(yBwd + 3),
       text: 'sg(\u00b7)',
       fontSize: 8.6,
@@ -1052,10 +1102,26 @@ export function renderLossLandscape(node, theme) {
     stroke: '#FFFFFF',
     strokeWidth: 0.9,
   });
+  const thetaBadgeW = 18;
+  const thetaBadgeH = 13;
+  const thetaBadgeX = clamp(cx + 6, x + 2, Math.max(x + 2, x + w - thetaBadgeW - 2), cx + 6);
+  const thetaBadgeY = clamp(cy - thetaBadgeH / 2, y + topH + 1, Math.max(y + topH + 1, y + h - botH - thetaBadgeH - 1), cy - thetaBadgeH / 2);
+  commands.push({
+    type: 'rect',
+    x: round2(thetaBadgeX),
+    y: round2(thetaBadgeY),
+    w: thetaBadgeW,
+    h: thetaBadgeH,
+    rx: 2.5,
+    fill: '#FFFFFF',
+    stroke: pRamp.border,
+    strokeWidth: 0.45,
+    opacity: 0.92,
+  });
   commands.push({
     type: 'text',
-    x: round2(cx + 8),
-    y: round2(cy + 3.5),
+    x: round2(thetaBadgeX + thetaBadgeW / 2),
+    y: round2(thetaBadgeY + 9.6),
     text: '\u03b8*',
     runs: [
       { text: '\u03b8', italic: true, bold: true },
@@ -1065,8 +1131,8 @@ export function renderLossLandscape(node, theme) {
     fontFamily: theme.style.serifFont,
     fontStyle: 'italic',
     fontWeight: 'bold',
-    align: 'start',
-    fill: '#FFFFFF',
+    align: 'center',
+    fill: theme.ink,
   });
 
   if (node.sublabel) {
@@ -1095,8 +1161,12 @@ export function renderGraphMessage(node, theme) {
   const botH = node.sublabel ? 14 : 0;
   const cx = x + w / 2;
   const cy = y + topH + (h - topH - botH) / 2;
-  const rx = (w - 24) * 0.42;
-  const ry = (h - topH - botH - 16) * 0.42;
+  const rx = Math.max(4, (w - 24) * 0.42);
+  const ry = Math.max(4, (h - topH - botH - 16) * 0.42);
+  const nodeMinR = Math.min(rx, ry);
+  const nbR = Math.min(5.5, Math.max(1.5, nodeMinR * 0.35));
+  const nbInnerR = Math.min(2.3, Math.max(1.0, nbR * 0.42));
+  const centerR = Math.min(8.2, Math.max(2.5, nodeMinR * 0.5));
 
   const neighbors = [
     [cx - rx, cy - ry * 0.62],
@@ -1123,8 +1193,8 @@ export function renderGraphMessage(node, theme) {
     type: 'ellipse',
     cx: round2(cx),
     cy: round2(cy),
-    rx: round2(rx * 1.05),
-    ry: round2(ry * 1.02),
+    rx: round2(Math.max(1, rx * 1.05)),
+    ry: round2(Math.max(1, ry * 1.02)),
     fill: pRamp.wash,
     stroke: shadeHex(pRamp.border, 0.45),
     strokeWidth: 0.7,
@@ -1146,8 +1216,8 @@ export function renderGraphMessage(node, theme) {
       type: 'ellipse',
       cx: round2(nb[0]),
       cy: round2(nb[1]),
-      rx: 5.5,
-      ry: 5.5,
+      rx: round2(Math.max(1, nbR)),
+      ry: round2(Math.max(1, nbR)),
       fill: '#FFFFFF',
       stroke: pRamp.strong,
       strokeWidth: 1.0,
@@ -1156,8 +1226,8 @@ export function renderGraphMessage(node, theme) {
       type: 'ellipse',
       cx: round2(nb[0]),
       cy: round2(nb[1]),
-      rx: 2.3,
-      ry: 2.3,
+      rx: round2(Math.max(1, nbInnerR)),
+      ry: round2(Math.max(1, nbInnerR)),
       fill: pRamp.fill2,
       stroke: 'none',
     });
@@ -1167,8 +1237,8 @@ export function renderGraphMessage(node, theme) {
     type: 'ellipse',
     cx: round2(cx),
     cy: round2(cy),
-    rx: 8.2,
-    ry: 8.2,
+    rx: round2(Math.max(1, centerR)),
+    ry: round2(Math.max(1, centerR)),
     fill: sRamp.fill,
     stroke: sRamp.strong,
     strokeWidth: 1.25,

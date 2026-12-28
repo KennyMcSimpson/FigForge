@@ -36,9 +36,9 @@ export const THEMES = Object.freeze({
       secondary: '#B03A2E',
       accent: '#2F7A5B',
       amber: '#C4822A',
-      violet: '#6B5B95',
+      violet: '#8A74B5',
       neutral: '#475569',
-      frozen: '#8B95A5',
+      frozen: '#7C8797',
       positive: '#2F7A5B',
     },
     ramps: {
@@ -46,8 +46,8 @@ export const THEMES = Object.freeze({
       secondary: makeRamp('#FDF1EF', '#F3CBC5', '#DC8E82', '#B03A2E', '#A83228', '#6E1E17'),
       accent:    makeRamp('#EDF7F2', '#CBEAD9', '#8EC7A9', '#2F7A5B', '#276B4F', '#174231'),
       amber:     makeRamp('#FDF6EB', '#F6DFB8', '#E2B46E', '#C4822A', '#B5731D', '#6E4209'),
-      violet:    makeRamp('#F3F1FA', '#DCD6F0', '#B4A7DB', '#6B5B95', '#5C4D87', '#362C54'),
-      frozen:    makeRamp('#F4F6F8', '#E4E8EE', '#CBD2DC', '#7B8794', '#64748B', '#334155'),
+      violet:    makeRamp('#F4F2FB', '#E0DAF4', '#BFB3E3', '#8A74B5', '#755FA3', '#3A2B5E'),
+      frozen:    makeRamp('#F4F6F8', '#E4E8EE', '#CBD2DC', '#727E8E', '#64748B', '#334155'),
       neutral:   makeRamp('#F6F7F9', '#E9EDF2', '#D5DCE5', '#8B95A5', '#475569', '#1E293B'),
       positive:  makeRamp('#EDF7F2', '#CBEAD9', '#8EC7A9', '#2F7A5B', '#276B4F', '#174231'),
     },
@@ -73,9 +73,9 @@ export const THEMES = Object.freeze({
       secondary: '#C45B2C',
       accent: '#3E6599',
       amber: '#C48826',
-      violet: '#705A91',
+      violet: '#9279B5',
       neutral: '#52656B',
-      frozen: '#8E9FA5',
+      frozen: '#76888F',
       positive: '#267A5E',
     },
     ramps: {
@@ -83,8 +83,8 @@ export const THEMES = Object.freeze({
       secondary: makeRamp('#FDF3EC', '#F6D7C3', '#E3A47E', '#C45B2C', '#B64E20', '#6E2E10'),
       accent:    makeRamp('#EEF3FA', '#CDDDF2', '#95B5DF', '#3E6599', '#325687', '#1D3557'),
       amber:     makeRamp('#FDF7EC', '#F6E2B8', '#E2BD6B', '#C48826', '#AE751A', '#634109'),
-      violet:    makeRamp('#F4F1F8', '#DFD6EC', '#B9A7D6', '#705A91', '#5E497F', '#3A2B52'),
-      frozen:    makeRamp('#F4F6F7', '#E4EAEC', '#CBD4D8', '#7C8E94', '#607379', '#334247'),
+      violet:    makeRamp('#F5F2FA', '#E3DCF0', '#C5B5DE', '#9279B5', '#7B62A0', '#3E2B5C'),
+      frozen:    makeRamp('#F4F6F7', '#E4EAEC', '#CBD4D8', '#6D8087', '#607379', '#334247'),
       neutral:   makeRamp('#F6F8F8', '#E9EEEF', '#D4DDE0', '#87989E', '#52656B', '#1E2D32'),
       positive:  makeRamp('#ECF6F2', '#C7E7DB', '#88C4AE', '#267A5E', '#1F6A51', '#124232'),
     },
@@ -112,7 +112,7 @@ export const THEMES = Object.freeze({
       amber: '#B88428',
       violet: '#6C5A99',
       neutral: '#525C68',
-      frozen: '#949CA6',
+      frozen: '#7E8691',
       positive: '#3D7A5A',
     },
     ramps: {
@@ -121,7 +121,7 @@ export const THEMES = Object.freeze({
       accent:    makeRamp('#EEF6F1', '#CCE6D7', '#90C4A7', '#3D7A5A', '#31684B', '#1C402D'),
       amber:     makeRamp('#FCF7EC', '#F4E1B8', '#DEC077', '#B88428', '#9E6E1C', '#5C3F0B'),
       violet:    makeRamp('#F4F2FA', '#DFD9F0', '#B6A9DB', '#6C5A99', '#5A4985', '#362B54'),
-      frozen:    makeRamp('#F4F5F7', '#E5E7EB', '#CFD4DC', '#7E8691', '#646D78', '#374151'),
+      frozen:    makeRamp('#F4F5F7', '#E5E7EB', '#CFD4DC', '#727A85', '#646D78', '#374151'),
       neutral:   makeRamp('#F6F7F8', '#EAECEF', '#D5D9E0', '#8A919C', '#525C68', '#1F2937'),
       positive:  makeRamp('#EEF6F1', '#CCE6D7', '#90C4A7', '#3D7A5A', '#31684B', '#1C402D'),
     },
@@ -146,19 +146,19 @@ export const THEMES = Object.freeze({
       primary: '#0072B2',
       secondary: '#D55E00',
       accent: '#009E73',
-      amber: '#E69F00',
+      amber: '#9A6300',
       violet: '#CC79A7',
       neutral: '#64748B',
-      frozen: '#94A3B8',
+      frozen: '#7C8999',
       positive: '#009E73',
     },
     ramps: {
       primary:   makeRamp('#EDF6FC', '#CBE6F8', '#89C4EC', '#0072B2', '#006199', '#003C61'),
       secondary: makeRamp('#FFF3EB', '#FAD7C0', '#EF9E68', '#D55E00', '#BD5200', '#753200'),
       accent:    makeRamp('#ECF9F5', '#C5EDE1', '#7ACDB5', '#009E73', '#008560', '#00523B'),
-      amber:     makeRamp('#FFF9EB', '#FBE6B5', '#F0C35E', '#D18E00', '#B87B00', '#6B4600'),
+      amber:     makeRamp('#FFF9EB', '#FBE6B5', '#F0C35E', '#B87700', '#9A6300', '#6B4600'),
       violet:    makeRamp('#FCF2F7', '#F2D6E6', '#DC9EC2', '#B55B8F', '#9E4B7B', '#5E2747'),
-      frozen:    makeRamp('#F4F6F8', '#E5E9EF', '#CDD4DE', '#7F8C9B', '#64748B', '#334155'),
+      frozen:    makeRamp('#F4F6F8', '#E5E9EF', '#CDD4DE', '#6F7E8F', '#64748B', '#334155'),
       neutral:   makeRamp('#F6F8FA', '#EAEFF4', '#D2DAE3', '#8895A4', '#64748B', '#334155'),
       positive:  makeRamp('#ECF9F5', '#C5EDE1', '#7ACDB5', '#009E73', '#008560', '#00523B'),
     },
@@ -186,7 +186,7 @@ export const THEMES = Object.freeze({
       amber: '#8B7355',
       violet: '#5B6278',
       neutral: '#64748B',
-      frozen: '#9CA3AF',
+      frozen: '#808894',
       positive: '#2C4A70',
     },
     ramps: {
@@ -195,7 +195,7 @@ export const THEMES = Object.freeze({
       accent:    makeRamp('#F4F5F7', '#E4E7EC', '#C5CCD6', '#475569', '#374151', '#1E293B'),
       amber:     makeRamp('#F7F5F0', '#E6DFD3', '#C9BCAA', '#8B7355', '#756046', '#473929'),
       violet:    makeRamp('#F3F4F7', '#DFE2EC', '#B6BCCF', '#5B6278', '#4A5063', '#2B2F3B'),
-      frozen:    makeRamp('#F5F6F8', '#E5E8EC', '#CFD4DC', '#808A96', '#6B7280', '#374151'),
+      frozen:    makeRamp('#F5F6F8', '#E5E8EC', '#CFD4DC', '#727A86', '#6B7280', '#374151'),
       neutral:   makeRamp('#F6F7F8', '#E9ECEF', '#D2D7DE', '#89929E', '#64748B', '#334155'),
       positive:  makeRamp('#F0F4F8', '#D3E0EE', '#9BB5D2', '#2C4A70', '#233D5E', '#14253B'),
     },
@@ -287,10 +287,14 @@ function buildCustomRamp(hex) {
   };
 }
 
+const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function resolveTheme(spec) {
-  const base = THEMES[spec.theme] || THEMES['academic-blue-coral'];
-  const baseStyle = STYLES[spec.style] || STYLES['venue-clean'];
-  const venueKey = typeof spec.venue === 'string' ? spec.venue.trim().toLowerCase() : '';
+  const themeKey = typeof spec?.theme === 'string' ? spec.theme : '';
+  const base = themeKey && Object.hasOwn(THEMES, themeKey) ? THEMES[themeKey] : THEMES['academic-blue-coral'];
+  const styleKey = typeof spec?.style === 'string' ? spec.style : '';
+  const baseStyle = styleKey && Object.hasOwn(STYLES, styleKey) ? STYLES[styleKey] : STYLES['venue-clean'];
+  const venueKey = typeof spec?.venue === 'string' ? spec.venue.trim().toLowerCase() : '';
   const venue = venueKey && Object.hasOwn(VENUES, venueKey) ? VENUES[venueKey] : null;
   const style = venue && baseStyle.id === 'venue-clean'
     ? {
@@ -300,23 +304,26 @@ export function resolveTheme(spec) {
       preferSans: venue.preferSans,
     }
     : baseStyle;
-  const roles = { ...base.roles };
-  const ramps = { ...base.ramps };
-  const paletteRegistry = {};
+  const roles = Object.assign(Object.create(null), base.roles);
+  const ramps = Object.assign(Object.create(null), base.ramps);
+  const paletteRegistry = Object.create(null);
 
-  if (spec.palette && typeof spec.palette === 'object') {
+  if (spec?.palette && typeof spec.palette === 'object' && !Array.isArray(spec.palette)) {
     for (const [role, entry] of Object.entries(spec.palette)) {
+      if (FORBIDDEN_PROTO_KEYS.has(role)) continue;
+      const fallbackRoleColor = Object.hasOwn(roles, role) ? roles[role] : base.roles.primary;
+      const baseRoleColor = Object.hasOwn(base.roles, role) ? base.roles[role] : '';
       if (typeof entry === 'string') {
-        const hex = normalizeHex(entry, roles[role] || base.roles.primary);
+        const hex = normalizeHex(entry, fallbackRoleColor);
         roles[role] = hex;
-        if (!ramps[role] || normalizeHex(base.roles[role] || '') !== hex) {
+        if (!Object.hasOwn(ramps, role) || normalizeHex(baseRoleColor) !== hex) {
           ramps[role] = buildCustomRamp(hex);
         }
         paletteRegistry[role] = { color: hex, meaning: '' };
       } else if (entry && typeof entry === 'object' && entry.color) {
-        const hex = normalizeHex(entry.color, roles[role] || base.roles.primary);
+        const hex = normalizeHex(entry.color, fallbackRoleColor);
         roles[role] = hex;
-        if (!ramps[role] || normalizeHex(base.roles[role] || '') !== hex) {
+        if (!Object.hasOwn(ramps, role) || normalizeHex(baseRoleColor) !== hex) {
           ramps[role] = buildCustomRamp(hex);
         }
         paletteRegistry[role] = { color: hex, meaning: String(entry.meaning || '').trim() };
@@ -332,19 +339,28 @@ export function resolveTheme(spec) {
     ramps,
     paletteRegistry,
     resolveRoleColor(roleOrHex, fallbackRole = 'primary') {
-      if (!roleOrHex) return roles[fallbackRole] || base.roles.primary;
-      if (roles[roleOrHex]) return roles[roleOrHex];
+      const fb = typeof fallbackRole === 'string' && Object.hasOwn(roles, fallbackRole)
+        ? roles[fallbackRole]
+        : base.roles.primary;
+      if (!roleOrHex) return fb;
+      if (typeof roleOrHex === 'string' && Object.hasOwn(roles, roleOrHex)) return roles[roleOrHex];
       if (typeof roleOrHex === 'string' && roleOrHex.startsWith('#')) {
-        return normalizeHex(roleOrHex, roles[fallbackRole] || base.roles.primary);
+        return normalizeHex(roleOrHex, fb);
       }
-      return roles[fallbackRole] || base.roles.primary;
+      return fb;
     },
     resolveRamp(roleOrHex, fallbackRole = 'primary') {
-      if (roleOrHex && ramps[roleOrHex]) return ramps[roleOrHex];
+      const fb = typeof fallbackRole === 'string' && Object.hasOwn(ramps, fallbackRole)
+        ? ramps[fallbackRole]
+        : ramps.primary;
+      if (typeof roleOrHex === 'string' && Object.hasOwn(ramps, roleOrHex)) return ramps[roleOrHex];
       if (typeof roleOrHex === 'string' && roleOrHex.startsWith('#')) {
-        return buildCustomRamp(normalizeHex(roleOrHex, roles[fallbackRole] || base.roles.primary));
+        const fbColor = typeof fallbackRole === 'string' && Object.hasOwn(roles, fallbackRole)
+          ? roles[fallbackRole]
+          : base.roles.primary;
+        return buildCustomRamp(normalizeHex(roleOrHex, fbColor));
       }
-      return ramps[fallbackRole] || ramps.primary;
+      return fb;
     },
     tint(hex, amount = 0.84) {
       return shadeHex(hex, amount);

@@ -85,9 +85,10 @@ function routeEdgeGeometry(edge, nodeMap, theme) {
     if (horizontalStart && horizontalEnd) {
       const ovTop = Math.max(src.y, dst.y);
       const ovBot = Math.min(src.y + src.h, dst.y + dst.h);
-      if (!hasExplicitOffsets && (ovBot - ovTop >= 10 || Math.abs(start[1] - end[1]) <= 26)) {
+      const overlapH = ovBot - ovTop;
+      if (!hasExplicitOffsets && overlapH >= 10) {
         const midY = (start[1] + end[1]) / 2;
-        const snapY = ovBot - ovTop >= 10 ? round2(clamp(midY, ovTop + 5, ovBot - 5, midY)) : round2(midY);
+        const snapY = round2(clamp(midY, ovTop + 5, ovBot - 5, (ovTop + ovBot) / 2));
         start = [start[0], snapY];
         end = [end[0], snapY];
         return { points: [start, end], pathCmds: null, fromPort, toPort, route: 'straight' };
@@ -102,9 +103,10 @@ function routeEdgeGeometry(edge, nodeMap, theme) {
     if (!horizontalStart && !horizontalEnd) {
       const ovLeft = Math.max(src.x, dst.x);
       const ovRight = Math.min(src.x + src.w, dst.x + dst.w);
-      if (!hasExplicitOffsets && (ovRight - ovLeft >= 10 || Math.abs(start[0] - end[0]) <= 26)) {
+      const overlapW = ovRight - ovLeft;
+      if (!hasExplicitOffsets && overlapW >= 10) {
         const midX = (start[0] + end[0]) / 2;
-        const snapX = ovRight - ovLeft >= 10 ? round2(clamp(midX, ovLeft + 5, ovRight - 5, midX)) : round2(midX);
+        const snapX = round2(clamp(midX, ovLeft + 5, ovRight - 5, (ovLeft + ovRight) / 2));
         start = [snapX, start[1]];
         end = [snapX, end[1]];
         return { points: [start, end], pathCmds: null, fromPort, toPort, route: 'straight' };
@@ -614,6 +616,92 @@ function buildPanelCommands(p, theme) {
   return cmds;
 }
 
+function findPanelBgColor(panel) {
+  const { x, y, w, h } = panel.box;
+  for (const cmd of panel.commands) {
+    if (
+      cmd.type === 'rect'
+      && cmd.x <= x + 1
+      && cmd.y <= y + 1
+      && cmd.w >= w - 2
+      && cmd.h >= h - 2
+      && typeof cmd.fill === 'string'
+      && cmd.fill !== 'none'
+      && cmd.fill !== 'transparent'
+    ) {
+      return cmd.fill;
+    }
+  }
+  return null;
+}
+
+function pointInBox(px, py, box) {
+  return px >= box.x && px <= box.x + box.w && py >= box.y && py <= box.y + box.h;
+}
+
+function resolveEdgeHaloColor(routed, filledPanels, fallbackColor) {
+  if (filledPanels.length === 0) return fallbackColor;
+  const pts = routed.pathCmds && routed.pathCmds.length >= 2
+    ? flattenPathCmds(routed.pathCmds, 6)
+    : routed.points;
+  if (!Array.isArray(pts) || pts.length === 0) return fallbackColor;
+
+  let bestColor = fallbackColor;
+  let bestArea = Infinity;
+  let bestRatio = 0;
+
+  if (pts.length === 1) {
+    for (const fp of filledPanels) {
+      if (pointInBox(pts[0][0], pts[0][1], fp.box) && fp.area <= bestArea) {
+        bestArea = fp.area;
+        bestColor = fp.fill;
+      }
+    }
+    return bestColor;
+  }
+
+  const samples = [];
+  let totalLen = 0;
+  for (let k = 0; k < pts.length - 1; k += 1) {
+    const [x1, y1] = pts[k];
+    const [x2, y2] = pts[k + 1];
+    const segLen = Math.hypot(x2 - x1, y2 - y1);
+    if (segLen <= 0.001) continue;
+    const steps = clamp(Math.ceil(segLen / 10), 1, 20, 1);
+    const weight = segLen / steps;
+    for (let s = 0; s < steps; s += 1) {
+      const t = (s + 0.5) / steps;
+      samples.push([x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, weight]);
+    }
+    totalLen += segLen;
+  }
+
+  if (totalLen <= 0.001) {
+    const [mx, my] = pts[0];
+    for (const fp of filledPanels) {
+      if (pointInBox(mx, my, fp.box) && fp.area <= bestArea) {
+        bestArea = fp.area;
+        bestColor = fp.fill;
+      }
+    }
+    return bestColor;
+  }
+
+  for (const fp of filledPanels) {
+    let insideLen = 0;
+    for (const [sx, sy, w] of samples) {
+      if (pointInBox(sx, sy, fp.box)) insideLen += w;
+    }
+    const ratio = insideLen / totalLen;
+    if (ratio >= 0.5 && (fp.area < bestArea || (fp.area === bestArea && ratio >= bestRatio))) {
+      bestArea = fp.area;
+      bestRatio = ratio;
+      bestColor = fp.fill;
+    }
+  }
+  return bestColor;
+}
+
 /**
  * Compile validated diagram.spec.json into a format-agnostic Scene IR (v2).
  */
@@ -628,10 +716,16 @@ export function compileScene(rawSpec) {
   for (const n of spec.nodes) nodeMap.set(n.id, n);
 
   const panels = [];
+  const filledPanels = [];
   for (const p of spec.panels) {
     const mode = p.style || 'header-rule';
     const cmds = buildPanelCommands(p, theme);
-    panels.push({ id: p.id, box: { x: p.x, y: p.y, w: p.w, h: p.h }, style: mode, commands: cmds });
+    const panelEntry = { id: p.id, box: { x: p.x, y: p.y, w: p.w, h: p.h }, style: mode, commands: cmds };
+    panels.push(panelEntry);
+    const bgFill = findPanelBgColor(panelEntry);
+    if (bgFill) {
+      filledPanels.push({ box: panelEntry.box, fill: bgFill, area: Math.max(0, p.w) * Math.max(0, p.h) });
+    }
   }
 
   const nodes = [];
@@ -678,6 +772,7 @@ export function compileScene(rawSpec) {
     const arrowEnd = e.arrowEnd !== false;
     const arrowStart = Boolean(e.arrowStart);
     const haloGap = Boolean(e.haloGap);
+    const haloColor = resolveEdgeHaloColor(routed, filledPanels, theme.canvas);
 
     // Label placement near midpoint of longest segment (naked academic typography by default; pill opt-in)
     let labelPos = null;
@@ -751,6 +846,7 @@ export function compileScene(rawSpec) {
       strokeWidth,
       dash,
       haloGap,
+      haloColor,
       arrowStart,
       arrowEnd,
       label: e.label || '',

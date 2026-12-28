@@ -1,19 +1,29 @@
 #!/usr/bin/env python3
 """
 FigForge Optional Python Helper (Zero-Server Batch Worker)
-Supports four deterministic subcommands via JSON stdin/stdout:
+Supports deterministic subcommands via JSON stdin/stdout (single-shot EOF exit, zero daemon):
   1. mathtext   : Batch-render TeX math formulas to pure vector SVG paths (stix) + transparent PNG fallback
   2. procedural : Generate high-resolution smooth scientific raster inserts (Morlet spectrogram, MNE-style scalp topomap)
-  3. squint     : True 3-second squint test (multi-scale Gaussian blur + salience blob & flow metrics + side-by-side PNG)
+  3. squint     : True 3-second squint test (multi-scale Gaussian blur + pure-numpy BFS blob metrics + side-by-side PNG)
   4. pdf        : Native matplotlib vector PDF fallback from Scene IR
+  5. batch      : Run multiple subcommands inside one Python process and exit immediately
 """
 import base64
+from collections import deque
 import io
 import json
 import math
 import os
 import re
 import sys
+
+MAX_STDIN_BYTES = 32 * 1024 * 1024
+MAX_MATHTEXT_ITEMS = 256
+MAX_BATCH_OPS = 64
+MAX_IMAGE_BYTES = 16 * 1024 * 1024
+ARROW_HEAD_LEN = 5.8
+ARROW_HEAD_HALF_W = 2.25
+ARROW_TRIM_LEN = 4.2
 
 
 def ensure_utf8_stdio():
@@ -38,9 +48,15 @@ def cmd_mathtext(payload):
     plt.rcParams["font.family"] = "STIXGeneral"
 
     items = payload.get("items", [])
+    if not isinstance(items, list):
+        return {"ok": False, "error": "mathtext payload 'items' must be a list"}
+    if len(items) > MAX_MATHTEXT_ITEMS:
+        return {"ok": False, "error": f"mathtext items count ({len(items)}) exceeds maximum limit ({MAX_MATHTEXT_ITEMS})"}
     results = {}
 
     for item in items:
+        if not isinstance(item, dict) or "id" not in item:
+            continue
         item_id = str(item["id"])
         tex = str(item.get("tex", "")).strip()
         if not tex:
@@ -49,7 +65,11 @@ def cmd_mathtext(payload):
             tex_expr = f"${tex}$"
         else:
             tex_expr = tex
-        font_size = float(item.get("fontSize", 11))
+        try:
+            raw_fs = float(item.get("fontSize", 11))
+            font_size = max(4.0, min(96.0, raw_fs)) if math.isfinite(raw_fs) else 11.0
+        except Exception:
+            font_size = 11.0
         color = str(item.get("color", "#1C2A33"))
 
         try:
@@ -183,9 +203,13 @@ def cmd_procedural(payload):
                 field += 0.72 * np.exp(-(((xs - 0.48) / 0.20) ** 2 + ((ys - 0.30) / 0.13) ** 2))
                 field += 0.48 * np.exp(-(((xs - 0.58) / 0.16) ** 2 + ((ys - 0.56) / 0.11) ** 2))
                 field += 0.24 * np.exp(-(((xs - 0.22) / 0.15) ** 2 + ((ys - 0.16) / 0.10) ** 2))
-                # Subtle smooth organic texture
-                from scipy.ndimage import gaussian_filter
-                noise = gaussian_filter(rng.normal(0.0, 0.09, size=(h, w)), sigma=(3.0, 6.0))
+                # Subtle smooth organic texture (optional scipy fast path, pure-numpy fallback)
+                raw_noise = rng.normal(0.0, 0.09, size=(h, w))
+                try:
+                    from scipy.ndimage import gaussian_filter
+                    noise = gaussian_filter(raw_noise, sigma=(3.0, 6.0))
+                except ImportError:
+                    noise = _np_gaussian_filter2d(raw_noise, sigma=(3.0, 6.0))
                 field = np.clip(field + noise, 0.02, 1.0)
                 rgba = _lut_rgba(cmap_name, field)
                 img = Image.fromarray(rgba, mode="RGBA")
@@ -444,13 +468,74 @@ def cmd_procedural(payload):
         except Exception as exc:
             results[item_id] = {"ok": False, "error": str(exc)}
 
-    return {"ok": True, "engine": "numpy-scipy-pil", "results": results}
+    return {"ok": True, "engine": "numpy-pil", "results": results}
+
+
+def _np_gaussian_filter2d(arr, sigma=(3.0, 6.0)):
+    """Pure-numpy separable 2D Gaussian blur (edge-padded) avoiding scipy hard dependency."""
+    import numpy as np
+
+    out = np.asarray(arr, dtype=np.float64)
+    sy, sx = float(sigma[0]), float(sigma[1])
+    for axis, s in ((0, sy), (1, sx)):
+        if s <= 0.0:
+            continue
+        radius = max(1, int(math.ceil(3.0 * s)))
+        offsets = np.arange(-radius, radius + 1, dtype=np.float64)
+        kernel = np.exp(-0.5 * (offsets / s) ** 2)
+        kernel /= np.sum(kernel)
+        pad_width = [(0, 0), (0, 0)]
+        pad_width[axis] = (radius, radius)
+        padded = np.pad(out, pad_width, mode="edge")
+        acc = np.zeros_like(out)
+        n = out.shape[axis]
+        for k_idx, weight in enumerate(kernel):
+            if axis == 0:
+                acc += weight * padded[k_idx:k_idx + n, :]
+            else:
+                acc += weight * padded[:, k_idx:k_idx + n]
+        out = acc
+    return out
+
+
+def _count_connected_blobs_8(binary_mask, min_blob_px):
+    """Pure-numpy + deque 8-connected component BFS on a small boolean thumbnail."""
+    h, w = binary_mask.shape
+    visited = [[False] * w for _ in range(h)]
+    grid = binary_mask.tolist()
+    blob_sizes = []
+    neighbors = (
+        (-1, -1), (-1, 0), (-1, 1),
+        (0, -1),           (0, 1),
+        (1, -1),  (1, 0),  (1, 1),
+    )
+    for r in range(h):
+        row = grid[r]
+        vrow = visited[r]
+        for c in range(w):
+            if not row[c] or vrow[c]:
+                continue
+            vrow[c] = True
+            q = deque([(r, c)])
+            size = 0
+            while q:
+                cr, cc = q.popleft()
+                size += 1
+                for dr, dc in neighbors:
+                    nr = cr + dr
+                    nc = cc + dc
+                    if 0 <= nr < h and 0 <= nc < w and not visited[nr][nc] and grid[nr][nc]:
+                        visited[nr][nc] = True
+                        q.append((nr, nc))
+            if size >= min_blob_px:
+                blob_sizes.append(size)
+    blob_sizes.sort(reverse=True)
+    return blob_sizes
 
 
 def cmd_squint(payload):
     from PIL import Image, ImageFilter, ImageDraw
     import numpy as np
-    from scipy import ndimage
 
     Image.MAX_IMAGE_PIXELS = 40_000_000
     image_path = payload["imagePath"]
@@ -495,17 +580,22 @@ def cmd_squint(payload):
 
     salience = (255.0 - np.min(b_arr, axis=2)) / 255.0
     thresh = max(0.08, float(np.percentile(salience, 78)))
-    binary = salience > thresh
-    labeled, num_features = ndimage.label(binary)
 
+    # Pure-numpy 8-connected BFS on a ~160px wide thumbnail (zero scipy dependency, fast & deterministic)
+    thumb_w = max(1, min(w, 160))
+    thumb_h = max(1, int(round(h * (thumb_w / max(w, 1)))))
+    sal_u8 = np.clip(salience * 255.0, 0.0, 255.0).astype(np.uint8)
+    sal_thumb = np.asarray(
+        Image.fromarray(sal_u8, mode="L").resize((thumb_w, thumb_h), Image.BILINEAR),
+        dtype=np.float32,
+    ) / 255.0
+    binary_thumb = sal_thumb > thresh
+
+    scale_area = (w * h) / float(max(thumb_w * thumb_h, 1))
     min_blob_px = max(25, int(w * h * 0.0015))
-    blob_sizes = []
-    if num_features > 0:
-        counts = np.bincount(labeled.ravel())
-        for idx in range(1, len(counts)):
-            if counts[idx] >= min_blob_px:
-                blob_sizes.append(int(counts[idx]))
-    blob_sizes.sort(reverse=True)
+    min_blob_thumb = max(1, int(math.ceil(min_blob_px / max(scale_area, 1.0))))
+    thumb_blobs = _count_connected_blobs_8(binary_thumb, min_blob_thumb)
+    blob_sizes = [int(round(cnt * scale_area)) for cnt in thumb_blobs]
     salient_blobs = len(blob_sizes)
 
     col_energy = np.mean(salience, axis=0)
@@ -583,6 +673,159 @@ def cmd_squint(payload):
     }
 
 
+def _parse_mpl_linestyle(dash):
+    if not dash:
+        return "-"
+    if dash is True:
+        return "--"
+    if isinstance(dash, (list, tuple)):
+        nums = []
+        for v in dash:
+            try:
+                f = float(v)
+                if math.isfinite(f) and f > 0:
+                    nums.append(f)
+            except Exception:
+                pass
+        if len(nums) >= 2:
+            return (0, tuple(nums))
+        if len(nums) == 1:
+            return (0, (nums[0], nums[0]))
+        return "-"
+    if isinstance(dash, str):
+        raw = dash.strip().lower()
+        if not raw or raw in ("none", "solid", "-"):
+            return "-"
+        if raw in ("dot", "dotted", ":"):
+            return ":"
+        if raw in ("dash-dot", "dashdot", "-."):
+            return "-."
+        if raw in ("long", "long-dash", "longdash", "lgdash"):
+            return (0, (8.0, 3.0))
+        if raw in ("dash", "dashed", "--"):
+            return "--"
+        parts = [p for p in re.split(r"[,\s]+", raw) if p]
+        nums = []
+        all_numeric = len(parts) > 0
+        for p in parts:
+            try:
+                f = float(p)
+                if math.isfinite(f) and f > 0:
+                    nums.append(f)
+            except Exception:
+                all_numeric = False
+        if len(nums) >= 2:
+            return (0, tuple(nums))
+        if len(nums) == 1:
+            return (0, (nums[0], nums[0]))
+        return "-" if all_numeric else "--"
+    return "--"
+
+
+def _arrow_head_polygon(tip_x, tip_y, from_x, from_y, length=ARROW_HEAD_LEN, half_w=ARROW_HEAD_HALF_W):
+    dx = tip_x - from_x
+    dy = tip_y - from_y
+    seg_len = math.hypot(dx, dy)
+    if seg_len < 0.001:
+        return [
+            (tip_x, tip_y),
+            (tip_x - length, tip_y - half_w),
+            (tip_x - length * 0.72, tip_y),
+            (tip_x - length, tip_y + half_w),
+        ]
+    ux = dx / seg_len
+    uy = dy / seg_len
+    bx = tip_x - ux * length
+    by = tip_y - uy * length
+    nx = tip_x - ux * (length * 0.72)
+    ny = tip_y - uy * (length * 0.72)
+    px = -uy * half_w
+    py = ux * half_w
+    return [
+        (tip_x, tip_y),
+        (bx + px, by + py),
+        (nx, ny),
+        (bx - px, by - py),
+    ]
+
+
+def _trim_path_cmds(pcmds, shrink_start, shrink_end):
+    cmds = [dict(c) for c in pcmds if isinstance(c, dict)]
+    if len(cmds) < 2:
+        return cmds
+    if shrink_end > 0:
+        last = cmds[-1]
+        prev = cmds[-2]
+        if last.get("op") in ("L", "Q", "C") and "x" in last and "y" in last:
+            if last.get("op") == "C":
+                ref_x, ref_y = float(last.get("x2", last["x"])), float(last.get("y2", last["y"]))
+            elif last.get("op") == "Q":
+                ref_x, ref_y = float(last.get("cx", last["x"])), float(last.get("cy", last["y"]))
+            else:
+                ref_x, ref_y = float(prev.get("x", last["x"])), float(prev.get("y", last["y"]))
+            dx = float(last["x"]) - ref_x
+            dy = float(last["y"]) - ref_y
+            seg_len = math.hypot(dx, dy) or 1.0
+            s = min(shrink_end, seg_len * 0.45)
+            last["x"] = float(last["x"]) - (dx / seg_len) * s
+            last["y"] = float(last["y"]) - (dy / seg_len) * s
+    if shrink_start > 0:
+        first = cmds[0]
+        second = cmds[1]
+        if first.get("op") == "M" and "x" in first and "y" in first:
+            if second.get("op") == "C":
+                ref_x, ref_y = float(second.get("x1", first["x"])), float(second.get("y1", first["y"]))
+            elif second.get("op") == "Q":
+                ref_x, ref_y = float(second.get("cx", first["x"])), float(second.get("cy", first["y"]))
+            else:
+                ref_x, ref_y = float(second.get("x", first["x"])), float(second.get("y", first["y"]))
+            dx = ref_x - float(first["x"])
+            dy = ref_y - float(first["y"])
+            seg_len = math.hypot(dx, dy) or 1.0
+            s = min(shrink_start, seg_len * 0.45)
+            first["x"] = float(first["x"]) + (dx / seg_len) * s
+            first["y"] = float(first["y"]) + (dy / seg_len) * s
+    return cmds
+
+
+def _trim_points(pts, shrink_start, shrink_end):
+    out = [[float(p[0]), float(p[1])] for p in pts]
+    if len(out) < 2:
+        return out
+    if shrink_end > 0:
+        p_prev, p_tip = out[-2], out[-1]
+        dx = p_tip[0] - p_prev[0]
+        dy = p_tip[1] - p_prev[1]
+        seg_len = math.hypot(dx, dy) or 1.0
+        s = min(shrink_end, seg_len * 0.35)
+        out[-1] = [p_tip[0] - (dx / seg_len) * s, p_tip[1] - (dy / seg_len) * s]
+    if shrink_start > 0:
+        p_start, p_next = out[0], out[1]
+        dx = p_next[0] - p_start[0]
+        dy = p_next[1] - p_start[1]
+        seg_len = math.hypot(dx, dy) or 1.0
+        s = min(shrink_start, seg_len * 0.35)
+        out[0] = [p_start[0] + (dx / seg_len) * s, p_start[1] + (dy / seg_len) * s]
+    return out
+
+
+def _estimate_text_width_pt(text, font_size):
+    s = str(text or "")
+    units = 0.0
+    for ch in s:
+        if ord(ch) > 0x2E80:
+            units += 1.0
+        elif ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZWM":
+            units += 0.66
+        elif ch in "ilI.,:;!|'":
+            units += 0.28
+        elif ch == " ":
+            units += 0.3
+        else:
+            units += 0.53
+    return units * font_size
+
+
 def cmd_pdf(payload):
     """Direct matplotlib vector PDF fallback from Scene IR."""
     import matplotlib
@@ -592,6 +835,10 @@ def cmd_pdf(payload):
     from matplotlib.patches import FancyBboxPatch, Polygon, Ellipse, PathPatch
     from matplotlib.path import Path as MplPath
     from matplotlib.lines import Line2D
+
+    matplotlib.rcParams["mathtext.fontset"] = "stix"
+    matplotlib.rcParams["pdf.fonttype"] = 42
+    matplotlib.rcParams["ps.fonttype"] = 42
 
     scene = payload["scene"]
     out_path = payload["outputPath"]
@@ -606,6 +853,13 @@ def cmd_pdf(payload):
     ax.axis("off")
     fig.patch.set_facecolor(scene["theme"].get("canvas", "#FFFFFF"))
 
+    z_cursor = [1.0]
+
+    def next_z():
+        val = z_cursor[0]
+        z_cursor[0] += 0.01
+        return val
+
     def clamp_alpha(v):
         try:
             a = float(v)
@@ -615,22 +869,34 @@ def cmd_pdf(payload):
             return 1.0
         return max(0.0, min(1.0, a))
 
+    def resolve_font_family(cmd):
+        cmd_fam = str(cmd.get("fontFamily", "")).lower()
+        prefer_sans = bool((scene.get("theme", {}).get("style") or {}).get("preferSans", False))
+        if any(k in cmd_fam for k in ("helvetica", "arial", "segoe", "sans-serif")):
+            return "DejaVu Sans"
+        if any(k in cmd_fam for k in ("times", "stix", "georgia", "serif")):
+            return "STIXGeneral"
+        return "DejaVu Sans" if prefer_sans else "STIXGeneral"
+
     def draw_cmd(cmd):
         ctype = cmd.get("type")
         if ctype == "rect":
             fill = cmd.get("fill", "none")
             stroke = cmd.get("stroke", "none")
-            rx = float(cmd.get("rx", 0))
+            rw = float(cmd["w"])
+            rh = float(cmd["h"])
+            rx = max(0.0, min(float(cmd.get("rx", 0) or 0), rw / 2.0, rh / 2.0))
             patch = FancyBboxPatch(
                 (cmd["x"], cmd["y"]),
-                cmd["w"],
-                cmd["h"],
+                rw,
+                rh,
                 boxstyle=f"round,pad=0,rounding_size={rx}",
                 facecolor="none" if fill == "none" else fill,
                 edgecolor="none" if stroke == "none" else stroke,
                 linewidth=float(cmd.get("strokeWidth", 1.0)),
-                linestyle="--" if cmd.get("dash") else "-",
+                linestyle=_parse_mpl_linestyle(cmd.get("dash")),
                 alpha=clamp_alpha(cmd.get("opacity", 1.0)),
+                zorder=next_z(),
             )
             ax.add_patch(patch)
         elif ctype == "polygon":
@@ -645,7 +911,9 @@ def cmd_pdf(payload):
                 facecolor="none" if fill == "none" else fill,
                 edgecolor="none" if stroke == "none" else stroke,
                 linewidth=float(cmd.get("strokeWidth", 1.0)),
+                linestyle=_parse_mpl_linestyle(cmd.get("dash")),
                 alpha=clamp_alpha(cmd.get("opacity", 1.0)),
+                zorder=next_z(),
             )
             ax.add_patch(poly)
         elif ctype == "ellipse":
@@ -658,8 +926,9 @@ def cmd_pdf(payload):
                 facecolor="none" if fill == "none" else fill,
                 edgecolor="none" if stroke == "none" else stroke,
                 linewidth=float(cmd.get("strokeWidth", 1.0)),
-                linestyle="--" if cmd.get("dash") else "-",
+                linestyle=_parse_mpl_linestyle(cmd.get("dash")),
                 alpha=clamp_alpha(cmd.get("opacity", 1.0)),
+                zorder=next_z(),
             )
             ax.add_patch(el)
         elif ctype == "polyline":
@@ -672,8 +941,11 @@ def cmd_pdf(payload):
                     [p[1] for p in pts],
                     color=cmd.get("stroke", "#1C2A33"),
                     linewidth=float(cmd.get("strokeWidth", 1.0)),
-                    linestyle="--" if cmd.get("dash") else "-",
+                    linestyle=_parse_mpl_linestyle(cmd.get("dash")),
+                    solid_capstyle="round",
+                    solid_joinstyle="round",
                     alpha=clamp_alpha(cmd.get("opacity", 1.0)),
+                    zorder=next_z(),
                 )
             )
         elif ctype == "path":
@@ -711,52 +983,153 @@ def cmd_pdf(payload):
                     facecolor="none" if fill == "none" else fill,
                     edgecolor="none" if stroke == "none" else stroke,
                     linewidth=float(cmd.get("strokeWidth", 1.0)),
-                    linestyle="--" if cmd.get("dash") else "-",
+                    linestyle=_parse_mpl_linestyle(cmd.get("dash")),
+                    capstyle=str(cmd.get("lineCap", "round")),
+                    joinstyle=str(cmd.get("lineJoin", "round")),
                     alpha=clamp_alpha(cmd.get("opacity", 1.0)),
+                    zorder=next_z(),
                 )
                 ax.add_patch(p)
         elif ctype == "image":
             src = str(cmd.get("src", ""))
             m = re.match(r"^data:image/(?:png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\r\n]+)$", src, flags=re.IGNORECASE)
             if m:
+                raw_img = base64.b64decode(m.group(1))
+                if len(raw_img) > MAX_IMAGE_BYTES:
+                    return
                 from PIL import Image
                 import numpy as np
                 Image.MAX_IMAGE_PIXELS = 40_000_000
-                im = Image.open(io.BytesIO(base64.b64decode(m.group(1)))).convert("RGBA")
-                ax.imshow(np.asarray(im), extent=(cmd["x"], cmd["x"] + cmd["w"], cmd["y"] + cmd["h"], cmd["y"]), aspect="auto", zorder=2)
+                im = Image.open(io.BytesIO(raw_img)).convert("RGBA")
+                bx = float(cmd["x"])
+                by = float(cmd["y"])
+                bw = float(cmd["w"])
+                bh = float(cmd["h"])
+                preserve = str(cmd.get("preserveAspectRatio", "xMidYMid meet")).strip().lower()
+                if preserve == "none" or im.height == 0 or bh == 0 or bw == 0:
+                    ex0, ex1, ey0, ey1 = bx, bx + bw, by + bh, by
+                else:
+                    scale_fit = min(bw / float(im.width), bh / float(im.height))
+                    dw = float(im.width) * scale_fit
+                    dh = float(im.height) * scale_fit
+                    dx = bx + (bw - dw) / 2.0
+                    dy = by + (bh - dh) / 2.0
+                    ex0, ex1, ey0, ey1 = dx, dx + dw, dy + dh, dy
+                im_artist = ax.imshow(
+                    np.asarray(im),
+                    extent=(ex0, ex1, ey0, ey1),
+                    aspect="equal",
+                    interpolation="bilinear",
+                    alpha=clamp_alpha(cmd.get("opacity", 1.0)),
+                    zorder=next_z(),
+                )
+                rx = float(cmd.get("rx", 0) or 0)
+                if math.isfinite(rx) and rx > 0 and bw > 0 and bh > 0:
+                    rx_clamped = min(rx, bw / 2.0, bh / 2.0)
+                    clip_patch = FancyBboxPatch(
+                        (bx, by),
+                        bw,
+                        bh,
+                        boxstyle=f"round,pad=0,rounding_size={rx_clamped}",
+                        transform=ax.transData,
+                    )
+                    im_artist.set_clip_path(clip_patch)
         elif ctype == "line":
+            x1, y1 = float(cmd["x1"]), float(cmd["y1"])
+            x2, y2 = float(cmd["x2"]), float(cmd["y2"])
+            stroke = cmd.get("stroke", "#1C2A33")
+            alpha = clamp_alpha(cmd.get("opacity", 1.0))
+            sx1, sy1, sx2, sy2 = x1, y1, x2, y2
+            line_len = math.hypot(x2 - x1, y2 - y1) or 1.0
+            if cmd.get("arrowEnd"):
+                shorten = min(ARROW_TRIM_LEN, line_len * 0.35)
+                sx2 = x2 - ((x2 - x1) / line_len) * shorten
+                sy2 = y2 - ((y2 - y1) / line_len) * shorten
+            if cmd.get("arrowStart"):
+                shorten = min(ARROW_TRIM_LEN, line_len * 0.35)
+                sx1 = x1 + ((x2 - x1) / line_len) * shorten
+                sy1 = y1 + ((y2 - y1) / line_len) * shorten
             ax.add_line(
                 Line2D(
-                    [cmd["x1"], cmd["x2"]],
-                    [cmd["y1"], cmd["y2"]],
-                    color=cmd.get("stroke", "#1C2A33"),
+                    [sx1, sx2],
+                    [sy1, sy2],
+                    color=stroke,
                     linewidth=float(cmd.get("strokeWidth", 1.0)),
-                    linestyle="--" if cmd.get("dash") else "-",
-                    alpha=clamp_alpha(cmd.get("opacity", 1.0)),
+                    linestyle=_parse_mpl_linestyle(cmd.get("dash")),
+                    solid_capstyle="round",
+                    alpha=alpha,
+                    zorder=next_z(),
                 )
             )
+            if cmd.get("arrowEnd"):
+                poly = _arrow_head_polygon(x2, y2, x1, y1, ARROW_HEAD_LEN, ARROW_HEAD_HALF_W)
+                ax.add_patch(Polygon(poly, closed=True, facecolor=stroke, edgecolor="none", alpha=alpha, zorder=next_z()))
+            if cmd.get("arrowStart"):
+                poly = _arrow_head_polygon(x1, y1, x2, y2, ARROW_HEAD_LEN, ARROW_HEAD_HALF_W)
+                ax.add_patch(Polygon(poly, closed=True, facecolor=stroke, edgecolor="none", alpha=alpha, zorder=next_z()))
         elif ctype == "text":
-            ha_map = {"start": "left", "center": "center", "end": "right"}
-            cmd_fam = str(cmd.get("fontFamily", "")).lower()
-            prefer_sans = bool((scene.get("theme", {}).get("style") or {}).get("preferSans", False))
-            if any(k in cmd_fam for k in ("helvetica", "arial", "segoe", "sans-serif")):
-                ffam = "DejaVu Sans"
-            elif any(k in cmd_fam for k in ("times", "stix", "georgia", "serif")):
-                ffam = "STIXGeneral"
+            ha_map = {"start": "left", "left": "left", "center": "center", "middle": "center", "end": "right", "right": "right"}
+            ffam = resolve_font_family(cmd)
+            base_fs = float(cmd.get("fontSize", 10.0))
+            base_alpha = clamp_alpha(cmd.get("opacity", 1.0))
+            align = str(cmd.get("align", "start"))
+            runs = cmd.get("runs")
+            valid_runs = [r for r in runs if isinstance(r, dict)] if isinstance(runs, list) else []
+            has_styled_runs = any(r.get("sub") or r.get("sup") or r.get("bold") or r.get("italic") for r in valid_runs)
+            if valid_runs and has_styled_runs:
+                total_w = 0.0
+                for r in valid_runs:
+                    r_fs = base_fs * 0.72 if (r.get("sub") or r.get("sup")) else base_fs
+                    total_w += _estimate_text_width_pt(str(r.get("text", "")), r_fs)
+                ha_key = ha_map.get(align, "left")
+                if ha_key == "center":
+                    cur_x = float(cmd["x"]) - total_w / 2.0
+                elif ha_key == "right":
+                    cur_x = float(cmd["x"]) - total_w
+                else:
+                    cur_x = float(cmd["x"])
+                base_y = float(cmd["y"])
+                for r in valid_runs:
+                    r_text = str(r.get("text", ""))
+                    if not r_text:
+                        continue
+                    is_sub = bool(r.get("sub"))
+                    is_sup = bool(r.get("sup"))
+                    r_fs = base_fs * 0.72 if (is_sub or is_sup) else base_fs
+                    r_y = base_y + base_fs * 0.22 if is_sub else (base_y - base_fs * 0.35 if is_sup else base_y)
+                    r_fw = "bold" if r.get("bold") else cmd.get("fontWeight", "normal")
+                    r_fst = "italic" if r.get("italic") else cmd.get("fontStyle", "normal")
+                    ax.text(
+                        cur_x,
+                        r_y,
+                        r_text,
+                        fontsize=r_fs,
+                        fontweight=r_fw,
+                        fontstyle=r_fst,
+                        fontfamily=ffam,
+                        color=cmd.get("fill", "#1C2A33"),
+                        ha="left",
+                        va="baseline",
+                        alpha=base_alpha,
+                        zorder=next_z(),
+                    )
+                    cur_x += _estimate_text_width_pt(r_text, r_fs)
             else:
-                ffam = "DejaVu Sans" if prefer_sans else "STIXGeneral"
-            ax.text(
-                cmd["x"],
-                cmd["y"],
-                cmd.get("text", ""),
-                fontsize=float(cmd.get("fontSize", 10.0)),
-                fontweight=cmd.get("fontWeight", "normal"),
-                fontstyle=cmd.get("fontStyle", "normal"),
-                fontfamily=ffam,
-                color=cmd.get("fill", "#1C2A33"),
-                ha=ha_map.get(cmd.get("align", "start"), "left"),
-                va="baseline",
-            )
+                text_val = "".join(str(r.get("text", "")) for r in valid_runs) if valid_runs else cmd.get("text", "")
+                ax.text(
+                    cmd["x"],
+                    cmd["y"],
+                    text_val,
+                    fontsize=base_fs,
+                    fontweight=cmd.get("fontWeight", "normal"),
+                    fontstyle=cmd.get("fontStyle", "normal"),
+                    fontfamily=ffam,
+                    color=cmd.get("fill", "#1C2A33"),
+                    ha=ha_map.get(align, "left"),
+                    va="baseline",
+                    alpha=base_alpha,
+                    zorder=next_z(),
+                )
         elif ctype == "math":
             tex = str(cmd.get("tex", "")).strip()
             if tex and not (tex.startswith("$") and tex.endswith("$")):
@@ -764,6 +1137,7 @@ def cmd_pdf(payload):
             ha_map = {"left": "left", "start": "left", "center": "center", "right": "right", "end": "right"}
             align = cmd.get("align", "left")
             tx = cmd["x"] + (cmd["w"] / 2 if align == "center" else (cmd["w"] if align in ("right", "end") else 0))
+            base_alpha = clamp_alpha(cmd.get("opacity", 1.0))
             try:
                 ax.text(
                     tx,
@@ -774,6 +1148,8 @@ def cmd_pdf(payload):
                     ha=ha_map.get(align, "left"),
                     va="center",
                     fontfamily="STIXGeneral",
+                    alpha=base_alpha,
+                    zorder=next_z(),
                 )
             except Exception:
                 ax.text(
@@ -784,6 +1160,8 @@ def cmd_pdf(payload):
                     color=cmd.get("color", "#1C2A33"),
                     ha=ha_map.get(align, "left"),
                     va="center",
+                    alpha=base_alpha,
+                    zorder=next_z(),
                 )
 
     for panel in scene.get("panels", []):
@@ -793,35 +1171,88 @@ def cmd_pdf(payload):
         for cmd in node.get("commands", []):
             draw_cmd(cmd)
     for edge in scene.get("edges", []):
+        stroke = edge.get("stroke", "#526575")
+        sw = float(edge.get("strokeWidth", 1.2))
+        halo_gap = bool(edge.get("haloGap"))
+        halo_color = edge.get("haloColor") or scene["theme"].get("canvas", "#FFFFFF")
+        arrow_end = edge.get("arrowHead")
+        arrow_start = edge.get("arrowStartHead")
+        already_trimmed = bool(edge.get("trimmed"))
+        shrink_end = 0.0 if already_trimmed else (ARROW_TRIM_LEN if (edge.get("arrowEnd") or arrow_end) else 0.0)
+        shrink_start = 0.0 if already_trimmed else (ARROW_TRIM_LEN if (edge.get("arrowStart") or arrow_start) else 0.0)
+
         if edge.get("pathCmds"):
+            raw_cmds = edge["pathCmds"]
+            if not arrow_end and edge.get("arrowEnd") and len(raw_cmds) >= 2:
+                last, prev = raw_cmds[-1], raw_cmds[-2]
+                rx = last.get("x2") if last.get("op") == "C" else (last.get("cx") if last.get("op") == "Q" else prev.get("x"))
+                ry = last.get("y2") if last.get("op") == "C" else (last.get("cy") if last.get("op") == "Q" else prev.get("y"))
+                if rx is not None and ry is not None and "x" in last and "y" in last:
+                    arrow_end = _arrow_head_polygon(float(last["x"]), float(last["y"]), float(rx), float(ry), ARROW_HEAD_LEN, ARROW_HEAD_HALF_W)
+            if not arrow_start and edge.get("arrowStart") and len(raw_cmds) >= 2:
+                first, second = raw_cmds[0], raw_cmds[1]
+                rx = second.get("x1") if second.get("op") == "C" else (second.get("cx") if second.get("op") == "Q" else second.get("x"))
+                ry = second.get("y1") if second.get("op") == "C" else (second.get("cy") if second.get("op") == "Q" else second.get("y"))
+                if rx is not None and ry is not None and "x" in first and "y" in first:
+                    arrow_start = _arrow_head_polygon(float(first["x"]), float(first["y"]), float(rx), float(ry), ARROW_HEAD_LEN, ARROW_HEAD_HALF_W)
+            trimmed_cmds = _trim_path_cmds(raw_cmds, shrink_start, shrink_end) if (shrink_start or shrink_end) else raw_cmds
+            if halo_gap:
+                draw_cmd({
+                    "type": "path",
+                    "cmds": trimmed_cmds,
+                    "fill": "none",
+                    "stroke": halo_color,
+                    "strokeWidth": sw + 3.2,
+                    "lineCap": "round",
+                    "lineJoin": "round",
+                })
             draw_cmd({
                 "type": "path",
-                "cmds": edge["pathCmds"],
+                "cmds": trimmed_cmds,
                 "fill": "none",
-                "stroke": edge.get("stroke", "#526575"),
-                "strokeWidth": float(edge.get("strokeWidth", 1.2)),
+                "stroke": stroke,
+                "strokeWidth": sw,
                 "dash": edge.get("dash"),
+                "lineCap": "round",
+                "lineJoin": "round",
             })
-            if edge.get("arrowHead"):
-                ax.add_patch(Polygon(edge["arrowHead"], closed=True, facecolor=edge.get("stroke", "#526575"), edgecolor="none"))
-            if edge.get("arrowStartHead"):
-                ax.add_patch(Polygon(edge["arrowStartHead"], closed=True, facecolor=edge.get("stroke", "#526575"), edgecolor="none"))
         else:
             pts = edge.get("points", [])
             if len(pts) >= 2:
+                if not arrow_end and edge.get("arrowEnd"):
+                    arrow_end = _arrow_head_polygon(float(pts[-1][0]), float(pts[-1][1]), float(pts[-2][0]), float(pts[-2][1]), ARROW_HEAD_LEN, ARROW_HEAD_HALF_W)
+                if not arrow_start and edge.get("arrowStart"):
+                    arrow_start = _arrow_head_polygon(float(pts[0][0]), float(pts[0][1]), float(pts[1][0]), float(pts[1][1]), ARROW_HEAD_LEN, ARROW_HEAD_HALF_W)
+                trimmed_pts = _trim_points(pts, shrink_start, shrink_end) if (shrink_start or shrink_end) else pts
+                if halo_gap:
+                    ax.add_line(
+                        Line2D(
+                            [p[0] for p in trimmed_pts],
+                            [p[1] for p in trimmed_pts],
+                            color=halo_color,
+                            linewidth=sw + 3.2,
+                            linestyle="-",
+                            solid_capstyle="round",
+                            solid_joinstyle="round",
+                            zorder=next_z(),
+                        )
+                    )
                 ax.add_line(
                     Line2D(
-                        [p[0] for p in pts],
-                        [p[1] for p in pts],
-                        color=edge.get("stroke", "#526575"),
-                        linewidth=float(edge.get("strokeWidth", 1.2)),
-                        linestyle="--" if edge.get("dash") else "-",
+                        [p[0] for p in trimmed_pts],
+                        [p[1] for p in trimmed_pts],
+                        color=stroke,
+                        linewidth=sw,
+                        linestyle=_parse_mpl_linestyle(edge.get("dash")),
+                        solid_capstyle="round",
+                        solid_joinstyle="round",
+                        zorder=next_z(),
                     )
                 )
-                if edge.get("arrowHead"):
-                    ax.add_patch(Polygon(edge["arrowHead"], closed=True, facecolor=edge.get("stroke", "#526575"), edgecolor="none"))
-                if edge.get("arrowStartHead"):
-                    ax.add_patch(Polygon(edge["arrowStartHead"], closed=True, facecolor=edge.get("stroke", "#526575"), edgecolor="none"))
+        if arrow_end:
+            ax.add_patch(Polygon(arrow_end, closed=True, facecolor=stroke, edgecolor="none", zorder=next_z()))
+        if arrow_start:
+            ax.add_patch(Polygon(arrow_start, closed=True, facecolor=stroke, edgecolor="none", zorder=next_z()))
         if edge.get("label") and edge.get("labelPos"):
             pill = edge.get("labelPill")
             if pill:
@@ -842,9 +1273,12 @@ def cmd_pdf(payload):
                 edge["labelPos"]["y"],
                 edge["label"],
                 fontsize=float((pill or {}).get("fontSize", 8.5)),
+                fontfamily=resolve_font_family(edge),
+                fontstyle="italic",
                 color=(pill or {}).get("textColor", scene["theme"].get("mutedInk", "#526575")),
                 ha="center",
                 va="baseline",
+                zorder=next_z(),
             )
     for cmd in scene.get("footerCommands", []):
         draw_cmd(cmd)
@@ -856,9 +1290,45 @@ def cmd_pdf(payload):
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     tmp_pdf = out_path + f".{os.getpid()}.tmp.pdf"
     matplotlib.rcParams["pdf.fonttype"] = 42
+    matplotlib.rcParams["ps.fonttype"] = 42
     fig.savefig(tmp_pdf, format="pdf")
     os.replace(tmp_pdf, out_path)
     return {"ok": True, "engine": "matplotlib-pdf", "outputPath": out_path}
+
+
+def _dispatch_command(cmd, payload):
+    if cmd == "mathtext":
+        return cmd_mathtext(payload)
+    if cmd == "procedural":
+        return cmd_procedural(payload)
+    if cmd == "squint":
+        return cmd_squint(payload)
+    if cmd == "pdf":
+        return cmd_pdf(payload)
+    return {"ok": False, "error": f"Unknown subcommand: {cmd}"}
+
+
+def cmd_batch(payload):
+    """Execute multiple subcommands sequentially inside a single Python process and exit on EOF."""
+    ops = payload.get("ops", [])
+    if not isinstance(ops, list):
+        return {"ok": False, "error": "batch payload 'ops' must be a list"}
+    if len(ops) > MAX_BATCH_OPS:
+        return {"ok": False, "error": f"batch ops count ({len(ops)}) exceeds maximum limit ({MAX_BATCH_OPS})"}
+    results = {}
+    for idx, op in enumerate(ops):
+        if not isinstance(op, dict):
+            continue
+        op_id = str(op.get("id") or f"op_{idx}")
+        op_cmd = str(op.get("cmd") or "").strip()
+        op_payload = op.get("payload")
+        if not isinstance(op_payload, dict):
+            op_payload = {}
+        try:
+            results[op_id] = _dispatch_command(op_cmd, op_payload)
+        except Exception as exc:
+            results[op_id] = {"ok": False, "error": str(exc)}
+    return {"ok": True, "results": results}
 
 
 def main():
@@ -867,18 +1337,19 @@ def main():
         print(json.dumps({"ok": False, "error": "Missing subcommand"}))
         sys.exit(2)
     cmd = sys.argv[1]
-    raw = sys.stdin.read().lstrip("\ufeff")
+    raw_bytes = sys.stdin.buffer.read(MAX_STDIN_BYTES + 1)
+    if len(raw_bytes) > MAX_STDIN_BYTES:
+        print(json.dumps({"ok": False, "error": f"Input JSON exceeds {MAX_STDIN_BYTES // (1024 * 1024)} MB limit"}))
+        sys.exit(2)
+    raw = raw_bytes.decode("utf-8", errors="strict").lstrip("\ufeff")
     payload = json.loads(raw) if raw.strip() else {}
-    if cmd == "mathtext":
-        res = cmd_mathtext(payload)
-    elif cmd == "procedural":
-        res = cmd_procedural(payload)
-    elif cmd == "squint":
-        res = cmd_squint(payload)
-    elif cmd == "pdf":
-        res = cmd_pdf(payload)
+    if not isinstance(payload, dict):
+        print(json.dumps({"ok": False, "error": "Input JSON root must be an object"}))
+        sys.exit(2)
+    if cmd == "batch":
+        res = cmd_batch(payload)
     else:
-        res = {"ok": False, "error": f"Unknown subcommand: {cmd}"}
+        res = _dispatch_command(cmd, payload)
     print(json.dumps(res, ensure_ascii=True))
 
 

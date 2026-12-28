@@ -11,11 +11,11 @@
 
 <p>
   <a href="https://github.com/KennyMcSimpson/FigForge/actions/workflows/ci.yml"><img src="https://github.com/KennyMcSimpson/FigForge/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <img src="https://img.shields.io/badge/Version-0.5.0-2B5B84?style=flat-square" alt="Version 0.5.0" />
+  <img src="https://img.shields.io/badge/Version-0.5.1-2B5B84?style=flat-square" alt="Version 0.5.1" />
   <img src="https://img.shields.io/badge/Node-%3E%3D22%20Zero--Deps-3E8E63?style=flat-square" alt="Zero npm Dependencies" />
   <img src="https://img.shields.io/badge/Primitives-36%20Academic%20Visuals-B03A2E?style=flat-square" alt="36 Primitives" />
   <img src="https://img.shields.io/badge/Outputs-SVG%20%7C%20PDF%20%7C%20PPTX%20%7C%20VSDX-1B6E78?style=flat-square" alt="Four Native Outputs" />
-  <a href="#verification--testing"><img src="https://img.shields.io/badge/Tests-31%20Unit%20%2B%20Red--Team%20PASS-1E4F35?style=flat-square" alt="31 Tests Passing" /></a>
+  <a href="#verification--testing"><img src="https://img.shields.io/badge/Tests-35%20Unit%20%2B%20Red--Team%20PASS-1E4F35?style=flat-square" alt="35 Tests Passing" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-64748B?style=flat-square" alt="MIT License" /></a>
 </p>
 
@@ -194,12 +194,12 @@ FigForge is validated across unit tests, adversarial negative controls, security
 
 ```bash
 npm run scan   # Public hygiene gate: 0 CJK, 0 personal paths/emails, 0 secrets, 0 delete APIs, strict plugin.json whitelist
-npm test       # 31 automated unit, exporter, security, and adversarial red-team regression tests
+npm test       # 35 automated unit, exporter, security, and adversarial red-team regression tests
 ```
 
 | Verification Layer | Coverage &amp; Status |
 |---|---|
-| **Unit &amp; Negative Controls (`test/*.test.mjs`)** | **31/31 PASS** — all 36 primitives, 4 templates &times; 2 styles, PDF filter-free vector safeguard, PPTX `fmla` compliance, Visio multi-subpath geometry, strict `--strict` exit-code gating, box-itis / code-leak / rainbow / overlap / bypass negative controls |
+| **Unit &amp; Negative Controls (`test/*.test.mjs`)** | **35/35 PASS** — all 36 primitives, 4 templates &times; 2 styles, PDF filter-free vector safeguard, PPTX `fmla` compliance, Visio multi-subpath &amp; inch-unit parity, fixpoint SVG sanitizer, prototype/DoS/ZIP hardening, single-process Python batching, strict `--strict` exit-code gating, box-itis / code-leak / rainbow / overlap / bypass negative controls |
 | **Security &amp; Boundary Hardening** | Headless CSP + `--disable-javascript` + SVG `<script>`/`<foreignObject>`/`on*` stripping, base64 image allowlist, Windows path/ADS/UNC/reserved-name guards, ZIP bounds &amp; CRC32 checks, bounded fixed temp slots |
 | **Desktop Office &amp; Visio Verification** | All 4 templates verified against OOXML XSD validator (`4/4 PASS`), real **Microsoft PowerPoint 2024** export (`4/4 PASS`), real **Microsoft Visio 2024 Professional** export (`4/4 PASS`), and PyMuPDF vector PDF inspection |
 | **Cross-Platform CI** | GitHub Actions matrix across `ubuntu-latest`, `macos-latest`, and `windows-latest` &times; Node `22` &amp; `24` |

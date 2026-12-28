@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { compileScene } from '../core/layout.mjs';
-import { detectCodeLeaksInText } from '../core/spec.mjs';
+import { CODE_LEAK_PATTERNS, detectCodeLeaksInText } from '../core/spec.mjs';
 import { exportSvg } from '../exporters/svg.mjs';
 import { readZipEntries } from '../exporters/zip.mjs';
 import { runSquintTest } from './squint.mjs';
 import { decodeXmlEntities, hexToHsl, isNeutralHex, normalizeHex, rgbToHex, round2 } from '../core/util.mjs';
+
+const MAX_AUDIT_FILE_BYTES = 16 * 1024 * 1024;
 
 const MATH_VERB_KINDS = new Set([
   'vector-projection',
@@ -21,26 +23,72 @@ const MATH_VERB_KINDS = new Set([
 const BOX_LIKE_KINDS = new Set(['plain-box', 'layer-bar']);
 
 function clusterChromaticHues(hexList) {
-  const buckets = [];
+  const items = [];
+  const seen = new Set();
   for (const raw of hexList) {
     if (!raw || raw === 'none') continue;
     const h = normalizeHex(raw, '');
-    if (!h || isNeutralHex(h)) continue;
+    if (!h || isNeutralHex(h) || seen.has(h)) continue;
+    seen.add(h);
     const { h: hue } = hexToHsl(h);
+    items.push({ hex: h, hue });
+  }
+  items.sort((a, b) => (a.hue - b.hue) || a.hex.localeCompare(b.hex));
+
+  const buckets = [];
+  for (const it of items) {
     let matched = false;
     for (const b of buckets) {
-      const diff = Math.min(Math.abs(hue - b.center), 360 - Math.abs(hue - b.center));
+      const diff = Math.min(Math.abs(it.hue - b.center), 360 - Math.abs(it.hue - b.center));
       if (diff <= 28) {
-        b.colors.add(h);
+        b.colors.add(it.hex);
         matched = true;
         break;
       }
     }
     if (!matched) {
-      buckets.push({ center: round2(hue), colors: new Set([h]) });
+      buckets.push({ center: round2(it.hue), colors: new Set([it.hex]) });
     }
   }
-  return buckets.map((b) => ({ hueDeg: b.center, samples: [...b.colors].slice(0, 4) }));
+  return buckets.map((b) => ({ hueDeg: b.center, samples: [...b.colors].sort().slice(0, 4) }));
+}
+
+function stripSvgNonVisibleDefs(svgText) {
+  let s = String(svgText ?? '');
+  let prev;
+  let guard = 0;
+  do {
+    prev = s;
+    s = s.replace(/<(defs|clipPath|mask)\b[\s\S]*?<\/\1\s*>/gi, '');
+    s = s.replace(/<(?:defs|clipPath|mask)\b[^>]*\/\s*>/gi, '');
+    guard += 1;
+  } while (s !== prev && guard < 6);
+  return s;
+}
+
+function findAllCodeLeaks(text, location) {
+  const s = String(text ?? '');
+  if (!s.trim()) return [];
+  const direct = detectCodeLeaksInText(s, location);
+  const ruleCounts = new Map();
+  for (const f of direct) {
+    ruleCounts.set(f.rule, (ruleCounts.get(f.rule) || 0) + 1);
+  }
+  if ([...ruleCounts.values()].some((c) => c > 1) || CODE_LEAK_PATTERNS.some((p) => p.regex.flags.includes('g'))) {
+    return direct;
+  }
+  const expanded = [];
+  for (const pat of CODE_LEAK_PATTERNS) {
+    const flags = pat.regex.flags.includes('g') ? pat.regex.flags : `${pat.regex.flags}g`;
+    const gRe = new RegExp(pat.regex.source, flags);
+    for (const m of s.matchAll(gRe)) {
+      const hit = detectCodeLeaksInText(m[0], location).find((d) => d.rule === pat.id);
+      if (hit) {
+        expanded.push({ ...hit, match: m[0] });
+      }
+    }
+  }
+  return expanded;
 }
 
 function extractCssAndAttrColors(svgText) {
@@ -115,7 +163,7 @@ function checkPanelNestingDepth(panels) {
  * Strict consistency rule: ANY check with status === 'FAIL' forces overall verdict === 'FAIL'.
  */
 export function auditSpec(rawSpec, options = {}) {
-  const scene = compileScene(rawSpec);
+  const scene = options.scene || compileScene(rawSpec);
   const checks = [];
   const actions = [];
   let totalPenalty = 0;
@@ -128,16 +176,17 @@ export function auditSpec(rawSpec, options = {}) {
   const boxLikeRatio = totalNodes > 0 ? boxLikeNodes.length / totalNodes : 0;
   const maxNesting = checkPanelNestingDepth(scene.panels);
   const layerTextBoxes = boxLikeNodes.filter((n) => /\b(block|layer|b\d+|conv\d+|stage\s*\d+)\b/i.test(n.label));
+  const enforcePlainRatio = totalNodes >= 4;
 
   let boxStatus = 'PASS';
   let boxPenalty = 0;
   const boxDetails = [];
-  if (plainBoxes.length >= 8 || plainRatio > 0.45 || (boxLikeNodes.length >= 10 && boxLikeRatio > 0.5)) {
+  if (plainBoxes.length >= 8 || (enforcePlainRatio && plainRatio > 0.45) || (boxLikeNodes.length >= 10 && boxLikeRatio > 0.5)) {
     boxStatus = 'FAIL';
     boxPenalty = 28;
     boxDetails.push(`${boxLikeNodes.length}/${totalNodes} (${Math.round(boxLikeRatio * 100)}%) nodes are plain/capsule text boxes (box-itis).`);
     actions.push('Replace plain text boxes with domain primitives (iso-stack, tensor-3d, token-strip, trapezoid, eeg-traces, vector-projection).');
-  } else if (plainBoxes.length > 0 && plainRatio > 0.22) {
+  } else if (enforcePlainRatio && plainBoxes.length > 0 && plainRatio > 0.22) {
     boxStatus = 'WARN';
     boxPenalty = 10;
     boxDetails.push(`${plainBoxes.length}/${totalNodes} nodes are plain boxes; ask "what does it look like?" for each.`);
@@ -258,15 +307,10 @@ export function auditSpec(rawSpec, options = {}) {
 
   // 4. ZERO_CODE_LEAK: Scan ALL visible text across metadata, panels, nodes, Scene IR text commands, edges, legend, annotations
   const leaks = [];
-  const seenLeakKeys = new Set();
   const checkText = (txt, location) => {
-    const found = detectCodeLeaksInText(decodeXmlEntities(txt), location);
+    const found = findAllCodeLeaks(decodeXmlEntities(txt), location);
     for (const f of found) {
-      const key = `${location}|${f.rule}|${f.match}`;
-      if (!seenLeakKeys.has(key)) {
-        seenLeakKeys.add(key);
-        leaks.push({ ...f, location });
-      }
+      leaks.push({ ...f, location });
     }
   };
   checkText(scene.spec.title, 'spec.title');
@@ -368,16 +412,31 @@ export function auditSpec(rawSpec, options = {}) {
   const printWidthPt = (scene.canvas.printWidthMm || 183) / 0.352778;
   const printScale = printWidthPt / scene.canvas.width;
   let minRawFont = Infinity;
+  let minSubRawFont = Infinity;
   const scanFonts = (cmds) => {
-    for (const c of cmds) {
+    for (const c of cmds || []) {
       if ((c.type === 'text' || c.type === 'math') && Number.isFinite(c.fontSize)) {
         if (c.fontSize < minRawFont) minRawFont = c.fontSize;
+        if (Array.isArray(c.runs) && c.runs.some((r) => r && typeof r === 'object' && (r.sub || r.sup))) {
+          const subSize = c.fontSize * 0.72;
+          if (subSize < minSubRawFont) minSubRawFont = subSize;
+        }
       }
     }
   };
   for (const p of scene.panels) scanFonts(p.commands);
   for (const n of scene.nodes) scanFonts(n.commands);
+  for (const e of scene.edges) {
+    if (e.label) {
+      const efs = Number.isFinite(e.labelPill?.fontSize) ? e.labelPill.fontSize : 8.8;
+      if (efs < minRawFont) minRawFont = efs;
+    }
+  }
+  scanFonts(scene.footerCommands);
+  scanFonts(scene.legendCommands);
+  scanFonts(scene.annotationCommands);
   const minPrintedPt = Number.isFinite(minRawFont) ? round2(minRawFont * printScale) : 8.0;
+  const minSubPrintedPt = Number.isFinite(minSubRawFont) ? round2(minSubRawFont * printScale) : null;
 
   let geoStatus = 'PASS';
   let geoPenalty = 0;
@@ -400,6 +459,12 @@ export function auditSpec(rawSpec, options = {}) {
     geoDetails.push(`Smallest printed text scales to ${minPrintedPt} pt at ${scene.canvas.printWidthMm} mm width (aim for >= 4.5-5.0 pt).`);
     actions.push('Increase small sublabel font sizes or tighten canvas aspect ratio for crisp column print legibility.');
   }
+  if (minSubPrintedPt !== null && minSubPrintedPt < 2.8) {
+    if (geoStatus === 'PASS') geoStatus = 'WARN';
+    geoPenalty += 5;
+    geoDetails.push(`Smallest printed sub/superscript scales to ${minSubPrintedPt} pt (0.72x run) at ${scene.canvas.printWidthMm} mm width.`);
+    actions.push('Increase font size of expressions containing subscripts/superscripts so 0.72x glyphs stay legible in print.');
+  }
   if (geoDetails.length === 0) {
     geoDetails.push(`Zero overlaps, all nodes in bounds, minimum printed size ${minPrintedPt} pt at ${scene.canvas.printWidthMm} mm.`);
   }
@@ -409,20 +474,29 @@ export function auditSpec(rawSpec, options = {}) {
     name: 'Geometry, Bounds & Print Legibility',
     status: geoStatus,
     penalty: geoPenalty,
-    metrics: { overlapCount: overlaps.length, outOfBounds, minPrintedPt, printWidthMm: scene.canvas.printWidthMm },
+    metrics: { overlapCount: overlaps.length, outOfBounds, minPrintedPt, minSubPrintedPt, printWidthMm: scene.canvas.printWidthMm },
     details: geoDetails,
   });
 
   // 6. SQUINT_SPINE: True 3-second Gaussian squint test
   let squintResult = null;
   if (!options.skipRasterSquint) {
-    const svgStr = options.svgContent || exportSvg(scene, { disablePythonMath: options.disablePythonMath });
-    squintResult = runSquintTest({
-      svgContent: svgStr,
-      widthPt: scene.canvas.width,
-      heightPt: scene.canvas.height,
-      comparisonPath: options.squintComparisonPath,
-    });
+    if (options.pngPath && fs.existsSync(options.pngPath)) {
+      squintResult = runSquintTest({
+        pngPath: options.pngPath,
+        widthPt: scene.canvas.width,
+        heightPt: scene.canvas.height,
+        comparisonPath: options.squintComparisonPath,
+      });
+    } else {
+      const svgStr = options.svgContent || exportSvg(scene, { disablePythonMath: options.disablePythonMath });
+      squintResult = runSquintTest({
+        svgContent: svgStr,
+        widthPt: scene.canvas.width,
+        heightPt: scene.canvas.height,
+        comparisonPath: options.squintComparisonPath,
+      });
+    }
   }
 
   let squintStatus = 'PASS';
@@ -503,6 +577,13 @@ export function auditExternalFile(filePath, options = {}) {
   if (!fs.existsSync(abs)) {
     throw new Error(`Audit target not found: ${abs}`);
   }
+  const stat = fs.statSync(abs);
+  if (!stat.isFile()) {
+    throw new Error(`Audit target is not a regular file: ${abs}`);
+  }
+  if (stat.size > MAX_AUDIT_FILE_BYTES) {
+    throw new Error(`Audit target exceeds ${MAX_AUDIT_FILE_BYTES / (1024 * 1024)} MiB limit (${stat.size} bytes): ${abs}`);
+  }
 
   if (ext === '.json') {
     const raw = fs.readFileSync(abs, 'utf8');
@@ -557,10 +638,11 @@ export function auditExternalFile(filePath, options = {}) {
       .map((m) => decodeXmlEntities(m[1].replace(/<[^>]+>/g, '')).trim())
       .filter(Boolean);
     hexColors = extractCssAndAttrColors(svgRaw);
-    const rawRects = (svgRaw.match(/<rect\b/gi) || []).length;
-    const pathRects = countSvgRectLikePaths(svgRaw);
+    const visibleSvg = stripSvgNonVisibleDefs(svgRaw);
+    const rawRects = (visibleSvg.match(/<rect\b/gi) || []).length;
+    const pathRects = countSvgRectLikePaths(visibleSvg);
     rectCount = rawRects + pathRects;
-    totalShapeCount = rawRects + (svgRaw.match(/<(?:path|polygon|polyline|ellipse|circle|line)\b/gi) || []).length;
+    totalShapeCount = rawRects + (visibleSvg.match(/<(?:path|polygon|polyline|ellipse|circle|line)\b/gi) || []).length;
   } else if (ext === '.pptx') {
     const entries = readZipEntries(fs.readFileSync(abs));
     for (const [name, buf] of entries.entries()) {
@@ -611,7 +693,7 @@ export function auditExternalFile(filePath, options = {}) {
 
   const leaks = [];
   for (let i = 0; i < texts.length; i += 1) {
-    for (const f of detectCodeLeaksInText(texts[i], `text[${i}]`)) {
+    for (const f of findAllCodeLeaks(texts[i], `text[${i}]`)) {
       leaks.push(f);
     }
   }

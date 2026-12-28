@@ -14,7 +14,20 @@ import {
 import { assertSafePath, readJsonFile } from '../src/core/util.mjs';
 import { PLUGIN_ROOT } from '../src/bridge/runtime.mjs';
 
+const PKG_VERSION = String(readJsonFile(path.join(PLUGIN_ROOT, 'package.json')).version || '0.0.0');
 const VALUE_FLAGS = new Set(['out', 'formats', 'style', 'theme', 'name', 'squint-out', 'host', 'target']);
+const BOOL_FLAGS = new Set([
+  'strict',
+  'json',
+  'no-squint',
+  'no-python-math',
+  'no-audit',
+  'dry-run',
+  'prefer-matplotlib-pdf',
+  'matplotlib-pdf',
+  'help',
+  'version',
+]);
 
 function parseArgs(argv) {
   const positionals = [];
@@ -26,12 +39,21 @@ function parseArgs(argv) {
       if (eq !== -1) {
         const key = tok.slice(2, eq);
         const val = tok.slice(eq + 1);
+        if (!VALUE_FLAGS.has(key) && !BOOL_FLAGS.has(key)) {
+          throw new Error(`Unknown flag "--${key}". Run "figforge help" for valid options.`);
+        }
+        if (BOOL_FLAGS.has(key)) {
+          throw new Error(`Flag "--${key}" does not accept a value.`);
+        }
         if (VALUE_FLAGS.has(key) && !val.trim()) {
           throw new Error(`Flag --${key} requires a non-empty value`);
         }
         flags[key] = val;
       } else {
         const key = tok.slice(2);
+        if (!VALUE_FLAGS.has(key) && !BOOL_FLAGS.has(key)) {
+          throw new Error(`Unknown flag "--${key}". Run "figforge help" for valid options.`);
+        }
         const next = argv[i + 1];
         if (VALUE_FLAGS.has(key)) {
           if (next === undefined || next.startsWith('--')) {
@@ -51,7 +73,7 @@ function parseArgs(argv) {
 }
 
 function printUsage() {
-  console.log(`FigForge v0.1.0 — De-AI Academic Figure Compiler & Red-Pen Auditor
+  console.log(`FigForge v${PKG_VERSION} — De-AI Academic Figure Compiler & Red-Pen Auditor
 
 Usage:
   figforge build <spec.json> [--out <dir>] [--name <basename>] [--formats svg,pdf,pptx,vsdx,png] [--style venue-clean|hand-drawn] [--theme <id>] [--strict] [--json]
@@ -86,7 +108,13 @@ function main() {
     const { command, positionals, flags } = parseArgs(process.argv.slice(2));
     asJson = Boolean(flags.json);
 
-    if (command === 'help' || command === '--help' || command === '-h') {
+    if (flags.version || command === 'version' || command === '-v') {
+      if (asJson) console.log(JSON.stringify({ ok: true, version: PKG_VERSION }, null, 2));
+      else console.log(`FigForge v${PKG_VERSION}`);
+      process.exit(0);
+    }
+
+    if (flags.help || command === 'help' || command === '-h') {
       printUsage();
       process.exit(0);
     }
@@ -97,7 +125,7 @@ function main() {
       const primitives = listPrimitives();
       const payload = {
         ok: true,
-        version: '0.1.0',
+        version: PKG_VERSION,
         pluginRoot: PLUGIN_ROOT,
         environment: env,
         primitiveCount: primitives.length,
@@ -165,7 +193,7 @@ function main() {
         audit: flags['no-audit'] ? false : true,
         skipRasterSquint: Boolean(flags['no-squint']),
         disablePythonMath: Boolean(flags['no-python-math']),
-        preferMatplotlibPdf: Boolean(flags['matplotlib-pdf']),
+        preferMatplotlibPdf: Boolean(flags['prefer-matplotlib-pdf'] || flags['matplotlib-pdf']),
       });
       if (asJson) console.log(JSON.stringify(result, null, 2));
       else {

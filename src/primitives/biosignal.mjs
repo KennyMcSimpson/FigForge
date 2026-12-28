@@ -21,13 +21,18 @@ export function renderEegTraces(node, theme) {
   const ramp = theme.resolveRamp(node.role, 'primary');
   const secRamp = theme.resolveRamp('secondary', 'secondary');
   const topH = node.label ? 17 : 0;
-  const botH = node.sublabel ? 16 : 0;
-  const labelW = 24;
-  const gx = x + labelW + 5;
+  const botH = node.sublabel ? 15 : 0;
+  const scaleBandH = 20;
+  const labelW = clamp(w * 0.24, 16, 24, 24);
+  const sideGap = Math.min(5, Math.max(2, w * 0.04));
+  const gx = x + labelW + sideGap;
+  const gw = Math.max(8, x + w - sideGap - gx);
   const gy = y + topH + 3;
-  const gw = Math.max(44, w - labelW - 10);
-  const gh = Math.max(30, h - topH - botH - 12);
+  const gh = Math.max(12, h - topH - botH - scaleBandH - 5);
   const rowH = gh / channels.length;
+  const hasEventWin = Boolean(props.eventWindow);
+  const winT0 = hasEventWin ? clamp(Number(props.eventWindow[0] ?? 0.34), 0, 1, 0.34) : 0;
+  const winT1 = hasEventWin ? clamp(Number(props.eventWindow[1] ?? 0.66), winT0, 1, 0.66) : 0;
   const rng = mulberry32(hashString(node.id || 'eeg'));
 
   const commands = [];
@@ -45,14 +50,12 @@ export function renderEegTraces(node, theme) {
   }
 
   // Soft translucent rounded event/patch window (Nature / LaBraM aesthetic)
-  if (props.eventWindow) {
-    const t0 = clamp(Number(props.eventWindow[0] ?? 0.34), 0, 1, 0.34);
-    const t1 = clamp(Number(props.eventWindow[1] ?? 0.66), t0, 1, 0.66);
+  if (hasEventWin) {
     commands.push({
       type: 'rect',
-      x: round2(gx + gw * t0),
+      x: round2(gx + gw * winT0),
       y: round2(gy - 2),
-      w: round2(gw * (t1 - t0)),
+      w: round2(gw * (winT1 - winT0)),
       h: round2(gh + 4),
       rx: 2,
       fill: secRamp.wash,
@@ -118,8 +121,8 @@ export function renderEegTraces(node, theme) {
     const amp = rowH * 0.35;
     for (let s = 0; s <= samples; s += 1) {
       const t = s / samples;
-      const inWin = props.eventWindow && t >= (props.eventWindow[0] ?? 0.34) && t <= (props.eventWindow[1] ?? 0.66);
-      const env = inWin ? 1.0 + 0.45 * Math.sin(((t - (props.eventWindow[0] ?? 0.34)) / Math.max(0.05, (props.eventWindow[1] ?? 0.66) - (props.eventWindow[0] ?? 0.34))) * Math.PI) : 1.0;
+      const inWin = hasEventWin && t >= winT0 && t <= winT1;
+      const env = inWin ? 1.0 + 0.45 * Math.sin(((t - winT0) / Math.max(0.05, winT1 - winT0)) * Math.PI) : 1.0;
       const val =
         (Math.sin(t * Math.PI * 2 * f1 + ph1) * 0.46 +
           Math.sin(t * Math.PI * 2 * f2 + ph2) * 0.34 +
@@ -138,15 +141,17 @@ export function renderEegTraces(node, theme) {
     });
   }
 
-  // Authentic Nature L-shaped calibration scale bar at bottom-right (clear of eventWindow)
-  const sx = gx + gw - 32;
-  const sy = gy + gh + 8;
+  // Authentic Nature L-shaped calibration scale bar tucked cleanly in reserved scale band
+  const scaleBarW = Math.min(30, Math.max(8, gw * 0.45));
+  const scaleTickH = Math.min(9, Math.max(5, gh * 0.4));
+  const sx = Math.max(gx + 2, gx + gw - scaleBarW - 2);
+  const sy = Math.min(y + h - botH - 10, gy + gh + scaleTickH + 1);
   commands.push({
     type: 'polyline',
     points: [
-      [round2(sx), round2(sy - 9)],
+      [round2(sx), round2(sy - scaleTickH)],
       [round2(sx), round2(sy)],
-      [round2(sx + 30), round2(sy)],
+      [round2(sx + scaleBarW), round2(sy)],
     ],
     fill: 'none',
     stroke: theme.mutedInk,
@@ -163,7 +168,7 @@ export function renderEegTraces(node, theme) {
   });
   commands.push({
     type: 'text',
-    x: round2(sx + 15),
+    x: round2(sx + scaleBarW / 2),
     y: round2(sy + 9),
     text: props.timeScale || '0.5 s',
     fontSize: 9.0,
@@ -174,7 +179,7 @@ export function renderEegTraces(node, theme) {
   if (node.sublabel) {
     commands.push({
       type: 'text',
-      x: round2(gx + gw * 0.38),
+      x: round2(x + w / 2),
       y: round2(y + h - 2),
       text: node.sublabel,
       fontSize: 8.8,
@@ -446,11 +451,15 @@ export function renderTopomap(node, theme) {
   const cmapName = props.colormap || theme.divergingMap || 'rdbu';
   const topH = node.label ? 17 : 0;
   const botH = node.sublabel ? 15 : 0;
-  const availW = w - 14;
-  const availH = h - topH - botH - 12;
-  const radius = Math.max(18, Math.min(availW, availH) * 0.44);
+  const padX = Math.min(7, Math.max(2, w * 0.05));
+  const padY = 3;
+  const availW = Math.max(12, w - padX * 2);
+  const availH = Math.max(12, h - topH - botH - padY * 2);
+  // Equal-aspect square containment accounting for ears (±1.13r) and nose (-1.15r)
+  const radius = Math.max(4, Math.min(availW / 2.32, availH / 2.24));
   const cx = x + w / 2;
-  const cy = y + topH + 8 + radius;
+  const boxTop = y + topH + padY;
+  const cy = boxTop + (availH - 2.24 * radius) / 2 + 1.18 * radius;
 
   const commands = [];
   if (node.label) {
@@ -570,13 +579,14 @@ export function renderTopomap(node, theme) {
     [-0.52, 0.36], [0, 0.36], [0.52, 0.36],
     [-0.28, 0.66], [0.28, 0.66],
   ];
+  const dotR = Math.min(1.45, Math.max(0.6, radius * 0.055));
   for (const [sx, sy] of sites) {
     commands.push({
       type: 'ellipse',
       cx: round2(cx + radius * sx),
       cy: round2(cy + radius * sy),
-      rx: 1.45,
-      ry: 1.45,
+      rx: round2(dotR),
+      ry: round2(dotR),
       fill: theme.ink,
       stroke: '#FFFFFF',
       strokeWidth: 0.45,
@@ -702,10 +712,20 @@ export function renderBrainCortex(node, theme) {
   const secRamp = theme.resolveRamp('secondary', 'secondary');
   const topH = node.label ? 17 : 0;
   const botH = node.sublabel ? 15 : 0;
-  const bx = x + 6;
-  const by = y + topH + 4;
-  const bw = Math.max(40, w - 12);
-  const bh = Math.max(30, h - topH - botH - 8);
+  const padX = Math.min(6, Math.max(2, w * 0.05));
+  const padY = 4;
+  const availW = Math.max(12, w - padX * 2);
+  const availH = Math.max(12, h - topH - botH - padY * 2);
+  // Uniform contain fit preserving anatomical lateral cortex proportions (1.22:1)
+  const targetAspect = 1.22;
+  let bw = availW;
+  let bh = bw / targetAspect;
+  if (bh > availH) {
+    bh = availH;
+    bw = bh * targetAspect;
+  }
+  const bx = x + (w - bw) / 2;
+  const by = y + topH + padY + (availH - bh) / 2;
   const mx = (u) => round2(bx + u * bw);
   const my = (v) => round2(by + v * bh);
 
@@ -747,8 +767,8 @@ export function renderBrainCortex(node, theme) {
     type: 'ellipse',
     cx: mx(fx),
     cy: my(fy),
-    rx: round2(bw * 0.17),
-    ry: round2(bh * 0.18),
+    rx: round2(Math.max(1, bw * 0.17)),
+    ry: round2(Math.max(1, bh * 0.18)),
     fill: secRamp.border,
     stroke: secRamp.strong,
     strokeWidth: 0.75,
@@ -758,8 +778,8 @@ export function renderBrainCortex(node, theme) {
     type: 'ellipse',
     cx: mx(fx),
     cy: my(fy),
-    rx: round2(bw * 0.085),
-    ry: round2(bh * 0.09),
+    rx: round2(Math.max(1, bw * 0.085)),
+    ry: round2(Math.max(1, bh * 0.09)),
     fill: secRamp.strong,
     stroke: 'none',
     opacity: 0.65,
@@ -798,13 +818,14 @@ export function renderBrainCortex(node, theme) {
   });
 
   // Micro-electrode contact dots over target cortex
+  const contactR = Math.min(1.5, Math.max(0.6, Math.min(bw, bh) * 0.03));
   for (const [dx, dy] of [[-0.06, -0.05], [0, -0.02], [0.06, 0.02], [-0.04, 0.06], [0.04, 0.08]]) {
     commands.push({
       type: 'ellipse',
       cx: mx(fx + dx),
       cy: my(fy + dy),
-      rx: 1.5,
-      ry: 1.5,
+      rx: round2(contactR),
+      ry: round2(contactR),
       fill: ramp.ink,
       stroke: '#FFFFFF',
       strokeWidth: 0.45,

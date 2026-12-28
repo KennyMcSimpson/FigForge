@@ -3,7 +3,7 @@ import path from 'node:path';
 import { compileScene } from './core/layout.mjs';
 import { validateSpec } from './core/spec.mjs';
 import { THEMES, STYLES } from './core/themes.mjs';
-import { assertSafePath, readJsonFile, sanitizeBaseName, writeFileAtomic } from './core/util.mjs';
+import { assertSafeImageSrc, assertSafePath, readJsonFile, sanitizeBaseName, writeFileAtomic } from './core/util.mjs';
 import { listPrimitives } from './primitives/index.mjs';
 import { exportSvg } from './exporters/svg.mjs';
 import { exportPdf, renderSvgToPng } from './exporters/pdf.mjs';
@@ -11,7 +11,7 @@ import { exportPptxBuffer } from './exporters/pptx.mjs';
 import { exportVsdxBuffer } from './exporters/vsdx.mjs';
 import { auditSpec, auditExternalFile } from './audit/redpen.mjs';
 import { runSquintTest } from './audit/squint.mjs';
-import { detectEnvironment, PLUGIN_ROOT } from './bridge/runtime.mjs';
+import { detectEnvironment, PLUGIN_ROOT, runPyBatch } from './bridge/runtime.mjs';
 import { installPlugin } from './install/installer.mjs';
 
 export const TEMPLATES_DIR = path.join(PLUGIN_ROOT, 'src', 'templates');
@@ -71,8 +71,82 @@ export function buildDiagram(rawSpec, options = {}) {
   const baseName = sanitizeBaseName(options.name !== undefined ? options.name : (scene.spec.id || 'figure'));
   const formats = resolveFormats(options.formats);
 
+  const wantMath = !options.disablePythonMath && scene.mathItems.length > 0;
+  const wantProcedural = !options.disablePythonProcedural && scene.proceduralItems.length > 0;
+  const batchOps = [];
+  if (wantMath) {
+    batchOps.push({
+      id: 'mathtext',
+      cmd: 'mathtext',
+      payload: {
+        includePng: formats.has('pptx'),
+        items: scene.mathItems.map((m) => ({
+          id: m.id,
+          tex: m.tex,
+          fontSize: m.fontSize || 11,
+          color: m.color || scene.theme.ink,
+        })),
+      },
+    });
+  }
+  if (wantProcedural) {
+    batchOps.push({
+      id: 'procedural',
+      cmd: 'procedural',
+      payload: {
+        items: scene.proceduralItems.map((item) => ({
+          id: item.id,
+          kind: item.kind,
+          widthPx: item.widthPx,
+          heightPx: item.heightPx,
+          sizePx: item.sizePx,
+          colormap: item.colormap,
+          focus: item.focus,
+          seed: item.seed,
+        })),
+      },
+    });
+  }
+  if (batchOps.length > 0) {
+    const batchRes = runPyBatch(batchOps);
+    const results = batchRes && batchRes.ok && batchRes.results ? batchRes.results : {};
+    if (wantMath) {
+      const mRes = results.mathtext;
+      scene.mathAssets = mRes && mRes.ok && mRes.results ? mRes.results : {};
+      scene.mathAssetsHydrated = true;
+    }
+    if (wantProcedural) {
+      const pRes = results.procedural;
+      const safeProc = {};
+      if (pRes && pRes.ok && pRes.results) {
+        for (const [id, entry] of Object.entries(pRes.results)) {
+          if (entry && entry.ok && typeof entry.dataUri === 'string') {
+            try {
+              safeProc[id] = { ok: true, dataUri: assertSafeImageSrc(entry.dataUri, `procedural[${id}]`) };
+            } catch {
+              // Ignore malformed data URI and use pure vector fallback
+            }
+          }
+        }
+      }
+      scene.proceduralAssets = safeProc;
+      scene.proceduralAssetsHydrated = true;
+    }
+  }
+  if (!wantMath) {
+    scene.mathAssets = {};
+    scene.mathAssetsHydrated = true;
+  }
+  if (!wantProcedural) {
+    scene.proceduralAssets = {};
+    scene.proceduralAssetsHydrated = true;
+  }
+
   const outputs = {};
-  const svgContent = exportSvg(scene, { disablePythonMath: Boolean(options.disablePythonMath) });
+  const svgContent = exportSvg(scene, {
+    disablePythonMath: Boolean(options.disablePythonMath),
+    disablePythonProcedural: Boolean(options.disablePythonProcedural),
+  });
 
   if (formats.has('svg')) {
     const svgPath = path.join(outDir, `${baseName}.svg`);
@@ -82,7 +156,11 @@ export function buildDiagram(rawSpec, options = {}) {
 
   if (formats.has('pdf')) {
     const pdfPath = path.join(outDir, `${baseName}.pdf`);
-    const pdfRes = exportPdf(scene, svgContent, pdfPath, { preferMatplotlib: Boolean(options.preferMatplotlibPdf) });
+    const pdfRes = exportPdf(scene, svgContent, pdfPath, {
+      preferMatplotlib: Boolean(options.preferMatplotlibPdf),
+      disablePythonMath: Boolean(options.disablePythonMath),
+      disablePythonProcedural: Boolean(options.disablePythonProcedural),
+    });
     outputs.pdf = pdfRes.ok
       ? { ok: true, path: pdfRes.outputPath, bytes: pdfRes.bytes, engine: pdfRes.engine }
       : { ok: false, skipped: Boolean(pdfRes.skipped), error: pdfRes.error };
@@ -90,7 +168,10 @@ export function buildDiagram(rawSpec, options = {}) {
 
   if (formats.has('pptx')) {
     const pptxPath = path.join(outDir, `${baseName}.pptx`);
-    const pptxBuf = exportPptxBuffer(scene, { disablePythonMath: Boolean(options.disablePythonMath) });
+    const pptxBuf = exportPptxBuffer(scene, {
+      disablePythonMath: Boolean(options.disablePythonMath),
+      disablePythonProcedural: Boolean(options.disablePythonProcedural),
+    });
     writeFileAtomic(pptxPath, pptxBuf);
     outputs.pptx = { ok: true, path: pptxPath, bytes: pptxBuf.length };
   }
@@ -122,7 +203,9 @@ export function buildDiagram(rawSpec, options = {}) {
       ? path.join(outDir, `${baseName}.squint-compare.png`)
       : null;
     audit = auditSpec(specCopy, {
+      scene,
       svgContent,
+      pngPath: outputs.png?.ok ? outputs.png.path : undefined,
       skipRasterSquint: Boolean(options.skipRasterSquint),
       disablePythonMath: Boolean(options.disablePythonMath),
       squintComparisonPath: squintCompPath,

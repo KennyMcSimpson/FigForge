@@ -73,13 +73,15 @@ export function clamp(val, min, max, fallback = min) {
 export function round2(n) {
   const v = Number(n);
   if (!Number.isFinite(v)) return 0;
-  return Math.round((v + Number.EPSILON) * 100) / 100;
+  const r = Math.round((v + Number.EPSILON) * 100) / 100;
+  return r === 0 ? 0 : r;
 }
 
 export function round4(n) {
   const v = Number(n);
   if (!Number.isFinite(v)) return 0;
-  return Math.round((v + Number.EPSILON) * 10000) / 10000;
+  const r = Math.round((v + Number.EPSILON) * 10000) / 10000;
+  return r === 0 ? 0 : r;
 }
 
 export function assertSafeImageSrc(src, label = 'image.src') {
@@ -93,25 +95,254 @@ export function assertSafeImageSrc(src, label = 'image.src') {
   return s;
 }
 
+const DANGEROUS_SVG_TAGS = '(?:[\\w.-]+:)?(?:script|style|foreignObject|iframe|object|embed|animate[a-z0-9:_-]*|set)';
+const XML_PI_STYLESHEET_RE = /<\?xml-stylesheet\b[\s\S]*?\?>/gi;
+const XML_DOCTYPE_RE = /<!DOCTYPE\b(?:[^>\[]|\[[\s\S]*?\])*>/gi;
+const SELF_CLOSING_DANGEROUS_TAG_RE = new RegExp(`<${DANGEROUS_SVG_TAGS}(?=[\\s/>])(?:[^>"']|"[^"]*"|'[^']*')*\\/\\s*>`, 'gi');
+const PAIRED_DANGEROUS_TAG_RE = new RegExp(`<(${DANGEROUS_SVG_TAGS})(?=[\\s/>])[\\s\\S]*?<\\/\\1\\s*>`, 'gi');
+const LONE_DANGEROUS_TAG_RE = new RegExp(`<\\/?${DANGEROUS_SVG_TAGS}(?=[\\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>`, 'gi');
+const UNCLOSED_DANGEROUS_TAG_RE = new RegExp(`<${DANGEROUS_SVG_TAGS}(?=[\\s/>])[\\s\\S]*$`, 'gi');
+const SVG_TAG_RE = /<(\/?)([a-zA-Z][\w:.-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)\s*>/g;
+const DANGEROUS_SCHEME_RE = /(?:javascript|vbscript):|data:image\/svg\+xml|expression\(|@import/i;
+const EXTERNAL_URL_FUNC_RE = /url\(\s*([^)]*)\)/gi;
+const EVENT_ATTR_RE = /^on[a-z0-9_:-]*$/i;
+
+const HTML5_NAMED_ENTITIES = Object.assign(Object.create(null), {
+  lpar: '(',
+  rpar: ')',
+  colon: ':',
+  semi: ';',
+  tab: '\t',
+  newline: '\n',
+  sol: '/',
+  bsol: '\\',
+  num: '#',
+});
+
+function decodeEntitiesForSanitize(raw) {
+  let s = String(raw ?? '');
+  for (let i = 0; i < 4; i += 1) {
+    const next = decodeXmlEntities(s)
+      .replace(/&([a-zA-Z]+);/g, (full, name) => {
+        const key = name.toLowerCase();
+        return Object.hasOwn(HTML5_NAMED_ENTITIES, key) ? HTML5_NAMED_ENTITIES[key] : full;
+      })
+      .replace(/&#x([0-9a-fA-F]+);?/g, (_, hex) => {
+        const cp = parseInt(hex, 16);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+      })
+      .replace(/&#(\d+);?/g, (_, dec) => {
+        const cp = parseInt(dec, 10);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+      });
+    if (next === s) break;
+    s = next;
+  }
+  return s;
+}
+
+function decodeCssEscapes(raw) {
+  return String(raw ?? '')
+    .replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/\\([^\r\n0-9a-fA-F])/g, '$1');
+}
+
+function collapseForSchemeCheck(raw) {
+  return decodeCssEscapes(decodeEntitiesForSanitize(raw))
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/[\s\x00-\x1f\x7f]+/g, '');
+}
+
+function isSafeInternalFragment(raw) {
+  const rawTrim = String(raw ?? '').trim();
+  if (!rawTrim.startsWith('#')) return false;
+  const decodedTrim = decodeEntitiesForSanitize(rawTrim).trim();
+  if (!decodedTrim.startsWith('#')) return false;
+  if (!/^#[^\s"'<>\\]+$/.test(decodedTrim)) return false;
+  return !DANGEROUS_SCHEME_RE.test(collapseForSchemeCheck(rawTrim));
+}
+
+function isSafeHrefValue(raw) {
+  const rawTrim = String(raw ?? '').trim();
+  if (isSafeInternalFragment(rawTrim)) return true;
+  const decodedTrim = decodeEntitiesForSanitize(rawTrim).trim();
+  return SAFE_DATA_IMAGE_RE.test(rawTrim) && SAFE_DATA_IMAGE_RE.test(decodedTrim);
+}
+
+function parseSvgTagAttributes(attrSource) {
+  const attrs = [];
+  let i = 0;
+  const len = attrSource.length;
+  while (i < len) {
+    while (i < len && (attrSource[i] === '/' || /\s/.test(attrSource[i]))) i += 1;
+    if (i >= len) break;
+    const nameStart = i;
+    while (i < len && !/[\s=/>"']/.test(attrSource[i])) i += 1;
+    const name = attrSource.slice(nameStart, i);
+    if (!name) {
+      i += 1;
+      continue;
+    }
+    while (i < len && /\s/.test(attrSource[i])) i += 1;
+    if (attrSource[i] !== '=') {
+      attrs.push({ name, value: null, quote: '"' });
+      continue;
+    }
+    i += 1;
+    while (i < len && /\s/.test(attrSource[i])) i += 1;
+    if (i >= len) {
+      attrs.push({ name, value: '', quote: '"' });
+      break;
+    }
+    const ch = attrSource[i];
+    if (ch === '"' || ch === "'") {
+      i += 1;
+      const valStart = i;
+      while (i < len && attrSource[i] !== ch) i += 1;
+      const value = attrSource.slice(valStart, i);
+      if (i < len) i += 1;
+      attrs.push({ name, value, quote: ch });
+    } else {
+      const valStart = i;
+      while (i < len && !/\s/.test(attrSource[i])) i += 1;
+      const value = attrSource.slice(valStart, i);
+      attrs.push({ name, value, quote: '"' });
+    }
+  }
+  return attrs;
+}
+
+function sanitizeSvgAttrValue(attrNameLower, rawValue) {
+  if (rawValue === null) return null;
+  const localAttr = attrNameLower.includes(':') ? attrNameLower.split(':').pop() : attrNameLower;
+  const collapsed = collapseForSchemeCheck(rawValue);
+  if (localAttr === 'href' || localAttr === 'src' || attrNameLower === 'xml:base' || localAttr === 'base') {
+    if (attrNameLower === 'xml:base' || localAttr === 'base') return '';
+    return isSafeHrefValue(rawValue) ? rawValue : '';
+  }
+  let sanitized = rawValue.replace(EXTERNAL_URL_FUNC_RE, (full, inner) => {
+    const target = String(inner ?? '').trim().replace(/^(['"])([\s\S]*)\1$/, '$2').trim();
+    return isSafeInternalFragment(target) ? full : 'none';
+  });
+  const afterCollapsed = collapseForSchemeCheck(sanitized);
+  if (DANGEROUS_SCHEME_RE.test(afterCollapsed)) {
+    return '';
+  }
+  if (localAttr === 'style' && /url\((?!\s*['"]?#)/i.test(afterCollapsed)) {
+    return '';
+  }
+  if (localAttr !== 'style' && DANGEROUS_SCHEME_RE.test(collapsed) && !sanitized.includes('none')) {
+    return '';
+  }
+  return sanitized;
+}
+
 export function sanitizeSvgForRender(svgContent) {
   let s = String(svgContent ?? '');
   s = s.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, '');
-  s = s.replace(/<script\b[\s\S]*?<\/script\s*>/gi, '');
-  s = s.replace(/<script\b[^>]*\/?\s*>/gi, '');
-  s = s.replace(/<\/script\s*>/gi, '');
-  s = s.replace(/<foreignObject\b[\s\S]*?<\/foreignObject\s*>/gi, '');
-  s = s.replace(/<foreignObject\b[^>]*\/?\s*>/gi, '');
-  s = s.replace(/<iframe\b[\s\S]*?<\/iframe\s*>/gi, '');
-  s = s.replace(/<iframe\b[^>]*\/?\s*>/gi, '');
-  s = s.replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-  s = s.replace(/\b((?:xlink:)?href)\s*=\s*("([^"]*)"|'([^']*)')/gi, (full, attr, _q, dq, sq) => {
-    const val = (dq !== undefined ? dq : sq).trim();
-    if (val.startsWith('#') || SAFE_DATA_IMAGE_RE.test(val)) {
-      return full;
+
+  for (let pass = 0; pass < 12; pass += 1) {
+    const prev = s;
+    s = s.replace(XML_PI_STYLESHEET_RE, '');
+    s = s.replace(XML_DOCTYPE_RE, '');
+    // Exhaust self-closing and paired dangerous elements before stripping unclosed/lone tags so
+    // nested bypasses like <scr<script></script>ipt>alert(1)</scr<script></script>ipt> and unclosed <script> lose their body too.
+    for (let inner = 0; inner < 12; inner += 1) {
+      const innerPrev = s;
+      s = s.replace(SELF_CLOSING_DANGEROUS_TAG_RE, '');
+      s = s.replace(PAIRED_DANGEROUS_TAG_RE, '');
+      if (s === innerPrev) break;
     }
-    return `${attr}=""`;
-  });
-  s = s.replace(/url\(\s*["']?\s*(?:https?:|file:|javascript:|vbscript:)[^)]*\)/gi, 'none');
+    s = s.replace(UNCLOSED_DANGEROUS_TAG_RE, '');
+    s = s.replace(LONE_DANGEROUS_TAG_RE, '');
+
+    // Track <use> elements so external/unsafe <use> elements and their bodies are removed
+    // while internal #id refs (required by matplotlib STIX math SVG) remain intact.
+    const out = [];
+    let lastIdx = 0;
+    let skipUseDepth = 0;
+    SVG_TAG_RE.lastIndex = 0;
+    let match = SVG_TAG_RE.exec(s);
+    while (match !== null) {
+      if (skipUseDepth === 0 && match.index > lastIdx) {
+        out.push(s.slice(lastIdx, match.index));
+      }
+      lastIdx = SVG_TAG_RE.lastIndex;
+
+      const [full, closeSlash, tagName, attrSource, selfCloseSlash] = match;
+      const lowerTag = tagName.toLowerCase();
+      const localTag = lowerTag.includes(':') ? lowerTag.split(':').pop() : lowerTag;
+      const isClosing = closeSlash === '/';
+      const isSelfClosing = selfCloseSlash === '/';
+
+      if (localTag === 'use') {
+        if (isClosing) {
+          if (skipUseDepth > 0) {
+            skipUseDepth -= 1;
+          } else {
+            out.push(full);
+          }
+        } else if (skipUseDepth > 0) {
+          if (!isSelfClosing) skipUseDepth += 1;
+        } else {
+          const attrs = parseSvgTagAttributes(attrSource);
+          let safeUse = true;
+          for (const attr of attrs) {
+            const lowerName = attr.name.toLowerCase();
+            const localName = lowerName.includes(':') ? lowerName.split(':').pop() : lowerName;
+            if (localName === 'href' || localName === 'src') {
+              if (attr.value === null || !isSafeInternalFragment(attr.value)) {
+                safeUse = false;
+                break;
+              }
+            }
+          }
+          if (!safeUse) {
+            if (!isSelfClosing) skipUseDepth = 1;
+          } else {
+            const keptAttrs = [];
+            for (const attr of attrs) {
+              const lowerName = attr.name.toLowerCase();
+              const localName = lowerName.includes(':') ? lowerName.split(':').pop() : lowerName;
+              if (EVENT_ATTR_RE.test(lowerName) || lowerName === 'xml:base' || localName === 'base') continue;
+              const cleanVal = sanitizeSvgAttrValue(lowerName, attr.value);
+              keptAttrs.push(cleanVal === null ? attr.name : `${attr.name}=${attr.quote}${cleanVal}${attr.quote}`);
+            }
+            const attrText = keptAttrs.length ? ` ${keptAttrs.join(' ')}` : '';
+            out.push(`<${tagName}${attrText}${isSelfClosing ? '/' : ''}>`);
+          }
+        }
+      } else if (skipUseDepth === 0) {
+        if (isClosing) {
+          out.push(full);
+        } else {
+          const attrs = parseSvgTagAttributes(attrSource);
+          const keptAttrs = [];
+          for (const attr of attrs) {
+            const lowerName = attr.name.toLowerCase();
+            const localName = lowerName.includes(':') ? lowerName.split(':').pop() : lowerName;
+            if (EVENT_ATTR_RE.test(lowerName) || lowerName === 'xml:base' || localName === 'base') continue;
+            const cleanVal = sanitizeSvgAttrValue(lowerName, attr.value);
+            keptAttrs.push(cleanVal === null ? attr.name : `${attr.name}=${attr.quote}${cleanVal}${attr.quote}`);
+          }
+          const attrText = keptAttrs.length ? ` ${keptAttrs.join(' ')}` : '';
+          out.push(`<${tagName}${attrText}${isSelfClosing ? '/' : ''}>`);
+        }
+      }
+
+      match = SVG_TAG_RE.exec(s);
+    }
+    if (skipUseDepth === 0 && lastIdx < s.length) {
+      out.push(s.slice(lastIdx));
+    }
+    s = out.join('');
+
+    if (s === prev) break;
+  }
+
   return s;
 }
 
@@ -218,7 +449,9 @@ const COLORMAP_STOPS = {
 };
 
 export function sampleColormap(name, t) {
-  const stops = COLORMAP_STOPS[name] || COLORMAP_STOPS.viridis;
+  const stops = typeof name === 'string' && Object.hasOwn(COLORMAP_STOPS, name)
+    ? COLORMAP_STOPS[name]
+    : COLORMAP_STOPS.viridis;
   const u = clamp(t, 0, 1, 0.5) * (stops.length - 1);
   const idx = Math.min(stops.length - 2, Math.floor(u));
   const frac = u - idx;
@@ -262,11 +495,11 @@ export function pointsToSvgPath(pts, closed = false) {
  */
 export function roundedOrthoPathCmds(points, cornerRadius = 10) {
   if (!Array.isArray(points) || points.length < 2) return [];
-  // Filter consecutive duplicate points
+  // Merge consecutive coincident points before corner rounding so near-zero segments do not distort corners.
   const pts = [points[0]];
   for (let i = 1; i < points.length; i += 1) {
     const prev = pts[pts.length - 1];
-    if (Math.hypot(points[i][0] - prev[0], points[i][1] - prev[1]) > 0.5) {
+    if (Math.hypot(points[i][0] - prev[0], points[i][1] - prev[1]) > 0.01) {
       pts.push(points[i]);
     }
   }
@@ -290,7 +523,10 @@ export function roundedOrthoPathCmds(points, cornerRadius = 10) {
     const v2y = pNext[1] - pCur[1];
     const len1 = Math.hypot(v1x, v1y);
     const len2 = Math.hypot(v2x, v2y);
-    if (len1 < 1 || len2 < 1) continue;
+    if (len1 < 1 || len2 < 1) {
+      cmds.push({ op: 'L', x: round2(pCur[0]), y: round2(pCur[1]) });
+      continue;
+    }
     const r = Math.min(cornerRadius, len1 * 0.45, len2 * 0.45);
     const ax = pCur[0] - (v1x / len1) * r;
     const ay = pCur[1] - (v1y / len1) * r;
@@ -437,7 +673,7 @@ export function flattenPathCmds(cmds, curveSteps = 8) {
  * Refined modern Stealth arrowhead polygon (slightly notched base, crisp academic proportion).
  * Replaces bulky fat triangles.
  */
-export function arrowHeadPolygon(tipX, tipY, fromX, fromY, length = 7.2, halfWidth = 2.75) {
+export function arrowHeadPolygon(tipX, tipY, fromX, fromY, length = 5.8, halfWidth = 2.25) {
   const dx = tipX - fromX;
   const dy = tipY - fromY;
   const len = Math.hypot(dx, dy);
